@@ -13,14 +13,11 @@ import { worldToLocal, worldDeltaToLocalDelta, localToSourceUnits } from "./coor
 import { CM_PER_PT, formatNumber, type NumberFormatOptions } from "./format.js";
 import { formatCoordinate, formatPolarCoordinate } from "./style.js";
 
-/**
- * Compute a replacement source string for moving a handle to a new world position.
- * Returns null if the rewrite cannot be performed.
- */
 export function rewriteCoordinate(
   newWorld: WorldPoint,
   handle: EditHandle,
-  source: string
+  source: string,
+  unchangedLocalAxes?: { x: boolean; y: boolean }
 ): string | null {
   if (handle.rewriteMode === "positioning") {
     return rewritePositioning(newWorld, handle);
@@ -36,7 +33,7 @@ export function rewriteCoordinate(
 
   switch (handle.coordinateForm) {
     case "cartesian":
-      return rewriteCartesian(newWorld, handle, source);
+      return rewriteCartesian(newWorld, handle, source, unchangedLocalAxes);
     case "polar":
       return rewritePolar(newWorld, handle, source);
     case "xyz":
@@ -87,7 +84,8 @@ function rewriteUnsupportedCoordinate(
 function rewriteCartesian(
   newWorld: WorldPoint,
   handle: EditHandle,
-  source: string
+  source: string,
+  unchangedLocalAxes?: { x: boolean; y: boolean }
 ): string | null {
   if (!isFrameLocalCoordinateEditHandle(handle)) {
     return null;
@@ -98,7 +96,10 @@ function rewriteCartesian(
   }
   const cm = localToSourceUnits(local);
   const oldRaw = source.slice(handle.sourceRef.sourceSpan.from, handle.sourceRef.sourceSpan.to);
-  const coordinate = formatCoordinate(oldRaw, formatNumber(cm.x), formatNumber(cm.y));
+  const oldCartesian = oldRaw.match(/^\(\s*(?:\[[^\]]*\]\s*)?([^,)]*),\s*([^)]*)\)$/su);
+  const x = unchangedLocalAxes?.x && oldCartesian ? oldCartesian[1].trim() : formatNumber(cm.x);
+  const y = unchangedLocalAxes?.y && oldCartesian ? oldCartesian[2].trim() : formatNumber(cm.y);
+  const coordinate = formatCoordinate(oldRaw, x, y);
   return applyInsertionSyntax(source, handle, coordinate);
 }
 
@@ -178,7 +179,6 @@ function toPolar(point: { x: number; y: number }): { angleDeg: number; radius: n
   return { angleDeg, radius };
 }
 
-/** Snap threshold: if one component is less than this fraction of the other, use a cardinal direction. */
 const CARDINAL_SNAP_RATIO = 0.25;
 
 const POSITIONING_DIRECTION_SIGNS: Record<string, { x: -1 | 0 | 1; y: -1 | 0 | 1 }> = {
@@ -192,11 +192,6 @@ const POSITIONING_DIRECTION_SIGNS: Record<string, { x: -1 | 0 | 1; y: -1 | 0 | 1
   "below right": { x: 1, y: -1 }
 };
 
-/**
- * For a given positioning direction, return the anchor offsets (from center) for
- * target and current nodes, using the stored half-dimensions.
- * Returns { targetAnchor, currentAnchor } as offsets from each node's center.
- */
 function anchorOffsetsForDirection(
   direction: string,
   targetHW: number,
@@ -204,8 +199,6 @@ function anchorOffsetsForDirection(
   currentHW: number,
   currentHH: number
 ): { targetAnchor: WorldPoint; currentAnchor: WorldPoint } {
-  // TikZ positioning: target anchor is the "outward" side of A toward B,
-  // current anchor is the "inward" side of B toward A.
   const dirMeta: Record<string, { tx: number; ty: number; cx: number; cy: number }> = {
     "right":       { tx:  1, ty:  0, cx: -1, cy:  0 },
     "left":        { tx: -1, ty:  0, cx:  1, cy:  0 },

@@ -26,6 +26,15 @@ function handleIdFor(source: string, rendered: ReturnType<typeof renderTikzToSvg
   return handle.id;
 }
 
+function mergedCubicMidpoint(newSource: string): { x: number; y: number } {
+  const merged = /\\draw \(0,0\) \.\. controls \(([^,]+),([^)]+)\) and \(([^,]+),([^)]+)\) \.\. \(6,0\)/u.exec(newSource);
+  if (!merged) {
+    throw new Error(`Expected one cubic from (0,0) to (6,0) in ${newSource}`);
+  }
+  const [c1x, c1y, c2x, c2y] = merged.slice(1).map(Number);
+  return { x: (3 * c1x + 3 * c2x + 6) / 8, y: (3 * c1y + 3 * c2y) / 8 };
+}
+
 describe("path edit actions", () => {
   it("rejects malformed explicit paths with precise analysis reasons", () => {
     const cases = [
@@ -620,7 +629,80 @@ describe("path edit actions", () => {
 
     expect(result.kind).toBe("success");
     if (result.kind !== "success") return;
-    expect(result.newSource).toContain("\\draw (0,0) .. controls (1,0) and (5,0) .. (6,0);");
+    const midpoint = mergedCubicMidpoint(result.newSource);
+    expect(midpoint.x).toBeCloseTo(3, 1);
+    expect(Math.abs(midpoint.y - 1)).toBeLessThan(0.25);
+    expect(result.newSource).toContain(".. (6,0);");
+  });
+
+  it("deletes an interior point between a cubic and a straight segment", () => {
+    const source = String.raw`\begin{tikzpicture}
+  \draw (1,6) .. controls (2,8) and (4,8) .. (5,6) -- (7,7);
+\end{tikzpicture}`;
+    const rendered = renderTikzToSvg(source);
+
+    const result = applyEditAction(source, rendered.semantic.editHandles, {
+      kind: "deletePathPoint",
+      elementId: "path:0",
+      handleId: handleIdFor(source, rendered, "(5,6)")
+    });
+
+    expect(result.kind === "success" ? "success" : result).toBe("success");
+    if (result.kind !== "success") return;
+    expect(result.newSource).toMatch(/\\draw \(1,6\) \.\. controls \([^)]+\) and \([^)]+\) \.\. \(7,7\);/u);
+  });
+
+  it("smooths a corner between a cubic and a straight segment by aligning the curve's handle with the line", () => {
+    const source = String.raw`\begin{tikzpicture}
+  \draw (1,6) .. controls (2,8) and (4,8) .. (5,6) -- (7,7);
+\end{tikzpicture}`;
+    const rendered = renderTikzToSvg(source);
+
+    const result = applyEditAction(source, rendered.semantic.editHandles, {
+      kind: "setPathPointKind",
+      elementId: "path:0",
+      handleId: handleIdFor(source, rendered, "(5,6)"),
+      pointKind: "smooth"
+    });
+
+    expect(result.kind === "success" ? "success" : result).toBe("success");
+    if (result.kind !== "success") return;
+    expect(result.newSource).toContain(String.raw`\draw (1,6) .. controls (2,8) and (3,5) .. (5,6) -- (7,7);`);
+  });
+
+  it("smooths a corner between a straight and a cubic segment by aligning the curve's handle with the line", () => {
+    const source = String.raw`\begin{tikzpicture}
+  \draw (0,0) -- (2,0) .. controls (2,1) and (4,1) .. (4,0);
+\end{tikzpicture}`;
+    const rendered = renderTikzToSvg(source);
+
+    const result = applyEditAction(source, rendered.semantic.editHandles, {
+      kind: "setPathPointKind",
+      elementId: "path:0",
+      handleId: handleIdFor(source, rendered, "(2,0)"),
+      pointKind: "smooth"
+    });
+
+    expect(result.kind === "success" ? "success" : result).toBe("success");
+    if (result.kind !== "success") return;
+    expect(result.newSource).toContain(String.raw`\draw (0,0) -- (2,0) .. controls (3,0) and (4,1) .. (4,0);`);
+  });
+
+  it("deletes an interior point between a straight and a cubic segment", () => {
+    const source = String.raw`\begin{tikzpicture}
+  \draw (0,0) -- (1,0) .. controls (1,1) and (2,1) .. (2,0);
+\end{tikzpicture}`;
+    const rendered = renderTikzToSvg(source);
+
+    const result = applyEditAction(source, rendered.semantic.editHandles, {
+      kind: "deletePathPoint",
+      elementId: "path:0",
+      handleId: handleIdFor(source, rendered, "(1,0)")
+    });
+
+    expect(result.kind === "success" ? "success" : result).toBe("success");
+    if (result.kind !== "success") return;
+    expect(result.newSource).toMatch(/\\draw \(0,0\) \.\. controls \([^)]+\) and \([^)]+\) \.\. \(2,0\);/u);
   });
 
   it("deletes a point from a closed polygon while preserving the cycle", () => {
@@ -671,12 +753,13 @@ describe("path edit actions", () => {
 
     expect(result.kind).toBe("success");
     if (result.kind !== "success") return;
-    expect(result.newSource).toContain(
-      "\\draw (0,0) .. controls (1,0) and (5,0) .. (6,0) .. controls (5,-1) and (1,-1) .. cycle;"
-    );
+    const midpoint = mergedCubicMidpoint(result.newSource);
+    expect(midpoint.x).toBeCloseTo(3, 1);
+    expect(Math.abs(midpoint.y - 1)).toBeLessThan(0.25);
+    expect(result.newSource).toContain(".. (6,0) .. controls (5,-1) and (1,-1) .. cycle;");
   });
 
-  it("rejects deleting endpoints, tiny closed paths, and mixed line-cubic anchors", () => {
+  it("rejects deleting endpoints and points of tiny closed paths", () => {
     const open = String.raw`\begin{tikzpicture}
   \draw (0,0) -- (1,0) -- (2,0);
 \end{tikzpicture}`;
@@ -703,20 +786,6 @@ describe("path edit actions", () => {
     expect(tooFew.kind).toBe("unsupported");
     if (tooFew.kind === "unsupported") {
       expect(tooFew.reason).toContain("too few");
-    }
-
-    const mixed = String.raw`\begin{tikzpicture}
-  \draw (0,0) -- (1,0) .. controls (1,1) and (2,1) .. (2,0);
-\end{tikzpicture}`;
-    const mixedRendered = renderTikzToSvg(mixed);
-    const unsupportedConversion = applyEditAction(mixed, mixedRendered.semantic.editHandles, {
-      kind: "deletePathPoint",
-      elementId: "path:0",
-      handleId: handleIdFor(mixed, mixedRendered, "(1,0)")
-    });
-    expect(unsupportedConversion.kind).toBe("unsupported");
-    if (unsupportedConversion.kind === "unsupported") {
-      expect(unsupportedConversion.reason).toContain("unsupported segment conversion");
     }
 
     const missingHandle = applyEditAction(open, openRendered.semantic.editHandles, {

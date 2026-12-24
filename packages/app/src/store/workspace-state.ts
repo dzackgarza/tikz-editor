@@ -1,3 +1,4 @@
+import { resolveMarkedElementIds } from "./element-locks";
 import type {
   CanvasTransform,
   DocumentFileRef,
@@ -14,11 +15,13 @@ export const DEFAULT_SOURCE = String.raw`\begin{tikzpicture}
 \end{tikzpicture}`;
 
 export const WORKSPACE_VERSION = 3;
+export const PRINTED_SIZE_SCALE = 96 / 72.27;
+export const CANVAS_ZOOM_PRESET_PERCENTS = [10, 20, 50, 100, 200, 500, 1000] as const;
 
 export const DEFAULT_CANVAS_TRANSFORM: CanvasTransform = {
   translateX: 0,
   translateY: 0,
-  scale: 1
+  scale: PRINTED_SIZE_SCALE
 };
 
 export type WorkspaceSeedDocument = {
@@ -93,9 +96,11 @@ export function createDocumentSession(params: {
     lastEditPatchBaseRevision: null,
     lastEditWarningMessage: null,
     lastEditWarningToken: 0,
-    history: [],
-    historyIndex: -1,
+    lastStep: null,
+    historyStep: 0,
     selectedElementIds: new Set(),
+    lockedStatements: [],
+    hiddenStatements: [],
     focusedScopeId: null,
     activeHandleId: null,
     fileRef: params.fileRef ?? null,
@@ -209,9 +214,11 @@ export function projectState(workspace: WorkspacePersistedState, ui: WorkspaceEp
     lastEditPatchBaseRevision: active.lastEditPatchBaseRevision,
     lastEditWarningMessage: active.lastEditWarningMessage,
     lastEditWarningToken: active.lastEditWarningToken,
-    history: active.history,
-    historyIndex: active.historyIndex,
+    lastStep: active.lastStep,
+    historyStep: active.historyStep,
     selectedElementIds: active.selectedElementIds,
+    lockedElementIds: resolveMarkedElementIds(active, active.lockedStatements),
+    hiddenElementIds: resolveMarkedElementIds(active, active.hiddenStatements),
     focusedScopeId: active.focusedScopeId,
     activeHandleId: active.activeHandleId,
     activeDocumentId: normalizedWorkspace.activeDocumentId,
@@ -221,17 +228,17 @@ export function projectState(workspace: WorkspacePersistedState, ui: WorkspaceEp
     recentDocumentIds: normalizedWorkspace.recentDocumentIds,
     toolMode: ui.toolMode,
     canvasTransform: ui.canvasTransform,
+    canvasView: ui.canvasView,
+    pendingViewportRestore: ui.pendingViewportRestore,
     hoveredElementId: ui.hoveredElementId,
     activeCanvasDragKind: ui.activeCanvasDragKind,
     activeSourceScrubSourceId: ui.activeSourceScrubSourceId,
     activeCanvasTextEditSourceId: ui.activeCanvasTextEditSourceId,
     showGrid: ui.showGrid,
     showTransparencyGrid: ui.showTransparencyGrid,
-    snapModes: ui.snapModes,
     showRulers: ui.showRulers,
     showGuides: ui.showGuides,
     showDocumentBounds: ui.showDocumentBounds,
-    freehandSmoothingPx: ui.freehandSmoothingPx,
     bucketFillColor: ui.bucketFillColor,
     selectedAddShape: ui.selectedAddShape,
     selectedAddMatrixRows: ui.selectedAddMatrixRows,
@@ -245,7 +252,6 @@ export function projectState(workspace: WorkspacePersistedState, ui: WorkspaceEp
     zoomRequestDirection: ui.zoomRequestDirection,
     zoomScaleRequestToken: ui.zoomScaleRequestToken,
     zoomScaleRequestValue: ui.zoomScaleRequestValue,
-    canvasStatusHint: ui.canvasStatusHint,
     showSourcePanel: ui.showSourcePanel,
     showInspectorPanel: ui.showInspectorPanel,
     showObjectsPanel: ui.showObjectsPanel,
@@ -273,17 +279,17 @@ export function uiStateFromEditorState(state: EditorState): WorkspaceEphemeralSt
   return {
     toolMode: state.toolMode,
     canvasTransform: state.canvasTransform,
+    canvasView: state.canvasView,
+    pendingViewportRestore: state.pendingViewportRestore,
     hoveredElementId: state.hoveredElementId,
     activeCanvasDragKind: state.activeCanvasDragKind,
     activeSourceScrubSourceId: state.activeSourceScrubSourceId,
     activeCanvasTextEditSourceId: state.activeCanvasTextEditSourceId,
     showGrid: state.showGrid,
     showTransparencyGrid: state.showTransparencyGrid,
-    snapModes: state.snapModes,
     showRulers: state.showRulers,
     showGuides: state.showGuides,
     showDocumentBounds: state.showDocumentBounds,
-    freehandSmoothingPx: state.freehandSmoothingPx,
     bucketFillColor: state.bucketFillColor,
     selectedAddShape: state.selectedAddShape,
     selectedAddMatrixRows: state.selectedAddMatrixRows,
@@ -297,7 +303,6 @@ export function uiStateFromEditorState(state: EditorState): WorkspaceEphemeralSt
     zoomRequestDirection: state.zoomRequestDirection,
     zoomScaleRequestToken: state.zoomScaleRequestToken,
     zoomScaleRequestValue: state.zoomScaleRequestValue,
-    canvasStatusHint: state.canvasStatusHint,
     showSourcePanel: state.showSourcePanel,
     showInspectorPanel: state.showInspectorPanel,
     showObjectsPanel: state.showObjectsPanel,

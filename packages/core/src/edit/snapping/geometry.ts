@@ -2,14 +2,33 @@ import { worldBounds, worldPoint } from "../../coords/points.js";
 import { pt } from "../../coords/scalars.js";
 import type {
   SceneElement,
-  ScenePath,
   ScenePathCommand,
   SceneText
 } from "../../semantic/types.js";
 import type { WorldBounds, WorldPoint } from "../../coords/points.js";
-import type { SelectionGeometry, SelectionSnapPoint, SnapBounds, SnapPoint } from "./types.js";
+import type {
+  SelectionGeometry,
+  SelectionSnapPoint,
+  SnapBounds,
+  SnapFeatureKind,
+  SnapFeaturePoint,
+  SnapPoint,
+  SnapSegment
+} from "./types.js";
 
 export const SNAP_EPSILON = 1e-6;
+
+type AffineFrame = { a: number; b: number; c: number; d: number; e: number; f: number };
+
+function mapPoint(point: WorldPoint, transform: AffineFrame | undefined): WorldPoint {
+  if (!transform) {
+    return worldPoint(pt(point.x), pt(point.y));
+  }
+  return worldPoint(
+    pt(transform.a * point.x + transform.c * point.y + transform.e),
+    pt(transform.b * point.x + transform.d * point.y + transform.f)
+  );
+}
 
 export function mergeBounds(a: WorldBounds, b: WorldBounds): WorldBounds {
   return worldBounds(
@@ -148,21 +167,152 @@ export function collectSourceSnapPoints(boundsBySource: Iterable<SnapBounds>): S
   const points: SnapPoint[] = [];
 
   for (const bounds of boundsBySource) {
+    const { sourceId } = bounds;
     points.push(
-      Object.assign(worldPoint(pt(bounds.minX), pt(bounds.minY)), { sourceId: bounds.sourceId, role: "corner" as const }),
-      Object.assign(worldPoint(pt(bounds.maxX), pt(bounds.minY)), { sourceId: bounds.sourceId, role: "corner" as const }),
-      Object.assign(worldPoint(pt(bounds.minX), pt(bounds.maxY)), { sourceId: bounds.sourceId, role: "corner" as const }),
-      Object.assign(worldPoint(pt(bounds.maxX), pt(bounds.maxY)), { sourceId: bounds.sourceId, role: "corner" as const }),
-      Object.assign(boundsCenter(bounds), { sourceId: bounds.sourceId, role: "center" as const })
+      { ...worldPoint(pt(bounds.minX), pt(bounds.minY)), sourceId, role: "corner", edgeX: "left", edgeY: "bottom" },
+      { ...worldPoint(pt(bounds.maxX), pt(bounds.minY)), sourceId, role: "corner", edgeX: "right", edgeY: "bottom" },
+      { ...worldPoint(pt(bounds.minX), pt(bounds.maxY)), sourceId, role: "corner", edgeX: "left", edgeY: "top" },
+      { ...worldPoint(pt(bounds.maxX), pt(bounds.maxY)), sourceId, role: "corner", edgeX: "right", edgeY: "top" },
+      { ...boundsCenter(bounds), sourceId, role: "center", edgeX: "center", edgeY: "center" }
     );
   }
 
   return points;
 }
 
+export function collectSourceFeaturePoints(elements: readonly SceneElement[]): SnapFeaturePoint[] {
+  const points: SnapFeaturePoint[] = [];
+
+  for (const element of elements) {
+    if (element.adornment) {
+      continue;
+    }
+    const sourceId = element.sourceRef.sourceId.trim();
+    if (sourceId.length === 0) {
+      continue;
+    }
+    const feature = (point: WorldPoint, kind: SnapFeatureKind): SnapFeaturePoint => ({
+      ...mapPoint(point, element.transform),
+      kind,
+      sourceIds: [sourceId]
+    });
+
+    if (element.kind === "Circle" || element.kind === "Ellipse") {
+      points.push(feature(element.center, "center"));
+      continue;
+    }
+    if (element.kind !== "Path") {
+      continue;
+    }
+
+    for (const subpath of splitSubpaths(element.commands)) {
+      const last = subpath.vertices.length - 1;
+      subpath.vertices.forEach((vertex, index) => {
+        const isEnd = !subpath.closed && (index === 0 || index === last);
+        points.push(feature(vertex, isEnd ? "endpoint" : "corner"));
+      });
+    }
+  }
+
+  return points;
+}
+
+export function collectSourceStraightSegments(elements: readonly SceneElement[]): SnapSegment[] {
+  const segments: SnapSegment[] = [];
+
+  for (const element of elements) {
+    if (element.adornment || element.kind !== "Path") {
+      continue;
+    }
+    const sourceId = element.sourceRef.sourceId.trim();
+    if (sourceId.length === 0) {
+      continue;
+    }
+
+    let previous: WorldPoint | null = null;
+    let subpathStart: WorldPoint | null = null;
+    for (const command of element.commands) {
+      if (command.kind === "Z") {
+        if (previous && subpathStart) {
+          segments.push({ sourceId, from: mapPoint(previous, element.transform), to: mapPoint(subpathStart, element.transform) });
+        }
+        previous = subpathStart;
+        continue;
+      }
+      if (command.kind === "M") {
+        subpathStart = command.to;
+      } else if (command.kind === "L" && previous) {
+        segments.push({ sourceId, from: mapPoint(previous, element.transform), to: mapPoint(command.to, element.transform) });
+      }
+      previous = command.to;
+    }
+  }
+
+  return segments;
+}
+
+export function collectSegmentIntersections(segments: readonly SnapSegment[]): SnapFeaturePoint[] {
+  const points: SnapFeaturePoint[] = [];
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const first = segments[i];
+    const r = { x: first.to.x - first.from.x, y: first.to.y - first.from.y };
+    for (let j = i + 1; j < segments.length; j += 1) {
+      const second = segments[j];
+      if (second.sourceId === first.sourceId) {
+        continue;
+      }
+      if (!boundsIntersect(boundsFromPoints(first.from, first.to), boundsFromPoints(second.from, second.to))) {
+        continue;
+      }
+      const s = { x: second.to.x - second.from.x, y: second.to.y - second.from.y };
+      const denominator = r.x * s.y - r.y * s.x;
+      if (Math.abs(denominator) < SNAP_EPSILON) {
+        continue;
+      }
+      const qp = { x: second.from.x - first.from.x, y: second.from.y - first.from.y };
+      const t = (qp.x * s.y - qp.y * s.x) / denominator;
+      const u = (qp.x * r.y - qp.y * r.x) / denominator;
+      if (t <= SNAP_EPSILON || t >= 1 - SNAP_EPSILON || u <= SNAP_EPSILON || u >= 1 - SNAP_EPSILON) {
+        continue;
+      }
+      points.push({
+        ...worldPoint(pt(first.from.x + t * r.x), pt(first.from.y + t * r.y)),
+        kind: "intersection",
+        sourceIds: [first.sourceId, second.sourceId]
+      });
+    }
+  }
+
+  return points;
+}
+
+function splitSubpaths(commands: readonly ScenePathCommand[]): Array<{ vertices: WorldPoint[]; closed: boolean }> {
+  const subpaths: Array<{ vertices: WorldPoint[]; closed: boolean }> = [];
+  let current: { vertices: WorldPoint[]; closed: boolean } | null = null;
+
+  for (const command of commands) {
+    if (command.kind === "Z") {
+      if (current) {
+        current.closed = true;
+      }
+      current = null;
+      continue;
+    }
+    if (command.kind === "M" || !current) {
+      current = { vertices: [], closed: false };
+      subpaths.push(current);
+    }
+    current.vertices.push(command.to);
+  }
+
+  return subpaths;
+}
+
 export function collectSelectionGeometryFromBounds(
   boundsBySource: ReadonlyMap<string, SnapBounds>,
-  selectedSourceIds: readonly string[]
+  selectedSourceIds: readonly string[],
+  elements: readonly SceneElement[]
 ): SelectionGeometry | null {
   let mergedBounds: WorldBounds | null = null;
 
@@ -176,9 +326,15 @@ export function collectSelectionGeometryFromBounds(
     return null;
   }
 
+  const selected = new Set(selectedSourceIds);
+  const featurePoints = collectSourceFeaturePoints(
+    elements.filter((element) => selected.has(element.sourceRef.sourceId.trim()))
+  ).map((point) => worldPoint(pt(point.x), pt(point.y)));
+
   return {
     bounds: mergedBounds,
-    snapPoints: selectionSnapPointsFromBounds(mergedBounds)
+    snapPoints: selectionSnapPointsFromBounds(mergedBounds),
+    featurePoints
   };
 }
 
@@ -187,12 +343,12 @@ export function collectSelectionGeometry(
   selectedSourceIds: readonly string[]
 ): SelectionGeometry | null {
   const boundsBySource = collectSourceWorldBounds(elements);
-  return collectSelectionGeometryFromBounds(boundsBySource, selectedSourceIds);
+  return collectSelectionGeometryFromBounds(boundsBySource, selectedSourceIds, elements);
 }
 
 function elementBoundsInWorld(element: SceneElement): WorldBounds | null {
   if (element.kind === "Path") {
-    const bounds = pathBoundsInWorld(element);
+    const bounds = pathCommandBoundsInWorld(element.commands);
     if (!bounds) {
       return null;
     }
@@ -206,7 +362,13 @@ function elementBoundsInWorld(element: SceneElement): WorldBounds | null {
       pt(element.center.x + element.radius),
       pt(element.center.y + element.radius)
     );
-    return element.transform ? transformBounds(bounds, element.transform) : bounds;
+    if (!element.transform) return bounds;
+    const frame = element.transform;
+    const cx = frame.a * element.center.x + frame.c * element.center.y + frame.e;
+    const cy = frame.b * element.center.x + frame.d * element.center.y + frame.f;
+    const rx = element.radius * Math.hypot(frame.a, frame.c);
+    const ry = element.radius * Math.hypot(frame.b, frame.d);
+    return worldBounds(pt(cx - rx), pt(cy - ry), pt(cx + rx), pt(cy + ry));
   }
 
   if (element.kind === "Ellipse") {
@@ -231,9 +393,9 @@ function pathIsClosed(commands: readonly ScenePathCommand[]): boolean {
 }
 
 function textBoundsInWorld(element: SceneText): WorldBounds {
-  const width = element.textBlockWidth ?? estimateTextBlockWidth(element.text, element.style.fontSize);
+  const width = element.nodeVisualWidth ?? element.textBlockWidth ?? estimateTextBlockWidth(element.text, element.style.fontSize);
   const lineCount = Math.max(1, element.text.split("\n").length);
-  const height = element.textBlockHeight ?? lineCount * element.style.fontSize * 1.15;
+  const height = element.nodeVisualHeight ?? element.textBlockHeight ?? lineCount * element.style.fontSize * 1.15;
 
   return computeRotatedRectBounds(
     element.position.x,
@@ -244,7 +406,7 @@ function textBoundsInWorld(element: SceneText): WorldBounds {
   );
 }
 
-function pathBoundsInWorld(path: ScenePath): WorldBounds | null {
+export function pathCommandBoundsInWorld(commands: readonly ScenePathCommand[]): WorldBounds | null {
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
@@ -265,7 +427,7 @@ function pathBoundsInWorld(path: ScenePath): WorldBounds | null {
     includeY(point.y);
   };
 
-  for (const command of path.commands) {
+  for (const command of commands) {
     if (command.kind === "Z") {
       previous = subpathStart;
       continue;
@@ -284,8 +446,6 @@ function pathBoundsInWorld(path: ScenePath): WorldBounds | null {
           includeY(y);
         }
       } else {
-        // Without a current point the curve is malformed; fall back to the
-        // conservative control-point hull.
         includePoint(command.c1);
         includePoint(command.c2);
       }
@@ -310,10 +470,6 @@ function pathBoundsInWorld(path: ScenePath): WorldBounds | null {
   return worldBounds(pt(minX), pt(minY), pt(maxX), pt(maxY));
 }
 
-/**
- * Axis values at the interior extrema of a cubic Bézier segment: roots of the
- * derivative in (0, 1). Endpoints are handled by the caller.
- */
 function cubicAxisExtrema(p0: number, c1: number, c2: number, p3: number): number[] {
   const a = 3 * (-p0 + 3 * c1 - 3 * c2 + p3);
   const b = 6 * (p0 - 2 * c1 + c2);
@@ -343,11 +499,6 @@ function cubicAxisExtrema(p0: number, c1: number, c2: number, p3: number): numbe
   return values;
 }
 
-/**
- * Tight bounds of an SVG-style elliptical arc (endpoint parameterization,
- * per SVG spec appendix F.6.5): convert to center parameterization, then take
- * the endpoints plus the axis-extremal angles that lie within the swept range.
- */
 function arcBounds(
   from: WorldPoint,
   command: { rx: number; ry: number; xAxisRotation: number; largeArc: boolean; sweep: boolean; to: WorldPoint }
@@ -464,10 +615,7 @@ function computeRotatedRectBounds(cx: number, cy: number, width: number, height:
   return worldBounds(pt(cx - extentX), pt(cy - extentY), pt(cx + extentX), pt(cy + extentY));
 }
 
-function transformBounds(
-  bounds: WorldBounds,
-  transform: { a: number; b: number; c: number; d: number; e: number; f: number }
-): WorldBounds {
+function transformBounds(bounds: WorldBounds, transform: AffineFrame): WorldBounds {
   const corners: WorldPoint[] = [
     worldPoint(pt(bounds.minX), pt(bounds.minY)),
     worldPoint(pt(bounds.maxX), pt(bounds.minY)),
@@ -479,10 +627,7 @@ function transformBounds(
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const point of corners) {
-    const mapped = worldPoint(
-      pt(transform.a * point.x + transform.c * point.y + transform.e),
-      pt(transform.b * point.x + transform.d * point.y + transform.f)
-    );
+    const mapped = mapPoint(point, transform);
     minX = Math.min(minX, mapped.x);
     minY = Math.min(minY, mapped.y);
     maxX = Math.max(maxX, mapped.x);

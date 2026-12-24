@@ -242,6 +242,14 @@ function buildDefaultOmissionCandidate(
   action: SetPropertyAction,
   parseOptions: EditParseOptions
 ): string | null {
+  const normalizedValue = action.value.trim().toLowerCase();
+  const normalizedKey = normalizeOptionKey(action.key);
+  if (
+    normalizedValue === "none" &&
+    (normalizedKey === "fill" || normalizedKey === "draw" || normalizedKey === "text")
+  ) {
+    return null;
+  }
   if (action.value.trim().length === 0 || !shouldOmitDefaultWhenEquivalent(action.propertyId ?? propertyIdForWriteKey(action.key))) {
     return null;
   }

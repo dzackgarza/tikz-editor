@@ -98,6 +98,10 @@ export async function copySelection(
   if (!payload) {
     return false;
   }
+  const clipboard = getActiveEditorPlatform().clipboard;
+  if (clipboard?.nativeText === true && typeof clipboard.writeBundle !== "function") {
+    return writeClipboardPayload(payload);
+  }
   const svgText = await buildSelectionSvg(payload.snippets);
   const browserWrite = await writeClipboardPayload(payload, { svgText });
   const desktopWrite = await writeDesktopClipboardBundle(payload, svgText);
@@ -300,6 +304,11 @@ function runPasteFromPayload(context: PasteCommandContext, payload: TikzClipboar
       ...payload,
       pasteCount: pasteCount + 1
     };
+    const clipboard = getActiveEditorPlatform().clipboard;
+    if (clipboard?.nativeText === true && typeof clipboard.writeBundle !== "function") {
+      void writeClipboardPayload(nextPayload);
+      return true;
+    }
     void buildSelectionSvg(nextPayload.snippets).then(async (svgText) => {
       const browserWrite = await writeClipboardPayload(nextPayload, { svgText });
       if (!browserWrite) {

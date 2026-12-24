@@ -28,7 +28,7 @@ describe("scope overlay selection resolver", () => {
     ["path:0", sb(0, 0, 1, 0)],
     ["path:2", sb(0, 1, 1, 1)],
     ["path:4", sb(0, 2, 1, 2)]
-  ]));
+  ]), new Set());
 
   it("selects the outermost enclosing scope on first pointer-down", () => {
     const resolved = resolveScopeAwarePointerDownTarget({
@@ -133,7 +133,7 @@ describe("scope overlay selection resolver", () => {
 
 describe("scope overlay matrix augmentation", () => {
   it("registers virtual matrix scopes and supports matrix drill-down from scope to cell", () => {
-    const base = buildScopeOverlayIndex([], new Map());
+    const base = buildScopeOverlayIndex([], new Map(), new Set());
     const sceneElements = [
       {
         kind: "Text",
@@ -187,7 +187,7 @@ describe("scope overlay matrix augmentation", () => {
   });
 
   it("keeps additive matrix-cell targeting stable even when focused on the matrix scope", () => {
-    const base = buildScopeOverlayIndex([], new Map());
+    const base = buildScopeOverlayIndex([], new Map(), new Set());
     const sceneElements = [
       {
         kind: "Text",

@@ -589,8 +589,13 @@ function shouldSerializeAsBareColorOption(
     serializationContext.bareColorKey === key &&
     normalizedValue !== "false" &&
     normalizedValue !== "none" &&
-    isLikelyBareColorOption(value)
+    tikzReadsBareColor(value)
   );
+}
+
+function tikzReadsBareColor(value: string): boolean {
+  const trimmed = value.trim();
+  return !/^[#{]|^rgb/i.test(trimmed) && isLikelyBareColorOption(trimmed);
 }
 
 function resolveFlagAliasKey(

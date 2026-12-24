@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { markClosingPress } from "./closing-press";
 import css from "./CustomDropdown.module.css";
 
 export type CustomDropdownOption<TValue extends string> = {
@@ -34,13 +35,9 @@ type CustomDropdownProps<TValue extends string> = {
   menuClassName?: string;
   optionClassName?: string;
   optionSelectedClassName?: string;
-  /** When true, the trigger becomes a text input that allows free-form typing with filtered suggestions. */
   editable?: boolean;
-  /** Called on blur/Enter with the raw typed text (editable mode only). */
   onCommit?: (rawText: string) => void;
-  /** Placeholder text for the input (editable mode only). */
   placeholder?: string;
-  /** When true in editable mode, auto-focuses the input on mount. */
   autoFocus?: boolean;
 };
 
@@ -119,12 +116,13 @@ export function CustomDropdown<TValue extends string>({
         return;
       }
       if (!rootRef.current?.contains(target) && !menuListRef.current?.parentElement?.contains(target)) {
+        markClosingPress(event);
         closeMenu();
       }
     }
 
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => { window.removeEventListener("pointerdown", onPointerDown); };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => { window.removeEventListener("pointerdown", onPointerDown, true); };
   }, [closeMenu, open]);
 
   useEffect(() => {
@@ -156,7 +154,6 @@ export function CustomDropdown<TValue extends string>({
     }
   }, [closeMenu, disabled]);
 
-  // Auto-focus for editable mode
   useEffect(() => {
     if (editable && autoFocus && inputRef.current) {
       inputRef.current.focus();
@@ -337,7 +334,6 @@ export function CustomDropdown<TValue extends string>({
                     selected ? optionSelectedClassName : ""
                   ].filter(Boolean).join(" ")}
                   onPointerDown={(e) => {
-                    // Prevent input blur when clicking an option (editable mode)
                     if (editable) e.preventDefault();
                   }}
                   onPointerEnter={() => onOptionHover?.(item.value)}

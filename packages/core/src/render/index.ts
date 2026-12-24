@@ -8,6 +8,7 @@ import { createMathJaxNodeTextEngine } from "../text/mathjax-engine.js";
 import type { NodeTextEngine } from "../text/types.js";
 import type { NodeItem } from "../ast/types.js";
 import { parseNodeParts } from "../semantic/nodes/multipart.js";
+import { parseImageNodeText } from "../semantic/nodes/layout.js";
 
 let mathJaxEngineUnavailable = false;
 let mathJaxEngineUnavailableReason: string | null = null;
@@ -19,6 +20,7 @@ export type RenderTikzOptions = {
   svg?: EmitSvgOptions;
   textEngine?: NodeTextEngine | null;
   validateNodeText?: boolean;
+  resolveSvg?: (parse: ParseTikzResult) => Partial<EmitSvgOptions>;
 };
 
 export type RenderDiagnostic = {
@@ -99,6 +101,7 @@ export async function renderTikzToSvgAsync(source: string, opts: RenderTikzOptio
             if (isMatrixNode(node)) {
               return null;
             }
+            if (parseImageNodeText(node.text)) return null;
             return textEngine?.validate(normalizeNodeTextForValidation(node.text)) ?? null;
           }
         : undefined)
@@ -109,12 +112,13 @@ export async function renderTikzToSvgAsync(source: string, opts: RenderTikzOptio
     textEngine: opts.evaluate?.textEngine ?? textEngine
   };
 
-  const svgOpts: EmitSvgOptions = {
+  const baseSvgOpts: EmitSvgOptions = {
     ...opts.svg,
     textEngine: opts.svg?.textEngine ?? textEngine
   };
 
   const parseResult = parseTikz(source, parseOpts);
+  const svgOpts: EmitSvgOptions = opts.resolveSvg ? { ...baseSvgOpts, ...opts.resolveSvg(parseResult) } : baseSvgOpts;
   let semanticResult = evaluateTikzFigure(parseResult.figure, parseResult.source, evaluateOpts);
   let svgResult = emitSvg(semanticResult.scene, svgOpts);
 

@@ -84,7 +84,7 @@ const MIDLINE_FROM_BASELINE_RATIO = 0.215;
 const MATHJAX_PARAGRAPH_PT_PER_WIDTH_UNIT = 10;
 const MATHJAX_PARAGRAPH_WIDTH_UNIT_STEP = 0.001;
 const SINGLE_LINE_WIDTH_EPSILON_PT = 1e-4;
-const BROWSER_STARTUP_COMPONENT_URL = "https://cdn.jsdelivr.net/npm/mathjax@4/startup.js";
+const BROWSER_STARTUP_COMPONENT_URL = "./mathjax/startup.js";
 const BROWSER_STARTUP_COMPONENT_ID = "tikz-editor-mathjax-startup";
 const SCRIPT_LOADED_MARKER = "__tikzMathJaxLoaded";
 const SCRIPT_ERROR_MARKER = "__tikzMathJaxLoadError";
@@ -147,11 +147,6 @@ const EXPLICIT_LINE_BREAK_TOKEN_PATTERN = /\\\\(?:\[[^\]]*\])?/;
 const EXPLICIT_LINE_BREAK_CANONICAL_PATTERN = /[ \t\r\n]*(\\\\(?:\[[^\]]*\])?)[ \t\r\n]*/g;
 const EXPLICIT_LINE_BREAK_WITH_LEADING_PATTERN = /[ \t\r\n]*\\\\(?:\[([^\]]*)\])?[ \t\r\n]*/g;
 
-/**
- * Register a font loader for the worker runtime. Must be called before the first
- * render so that mathjax.asyncLoad can route bare-specifier font imports through
- * Vite-bundled lazy chunks instead of failing with a module resolution error.
- */
 export function setWorkerFontLoader(loader: WorkerFontLoader): void {
   workerFontLoader = loader;
 }
@@ -353,7 +348,7 @@ async function initializeEngine(font: MathJaxFont): Promise<NodeTextEngine> {
 
 async function initializeNodeRuntime(): Promise<MathJaxRuntime> {
   const moduleId = "mathjax";
-  const module = (await import(/* @vite-ignore */ moduleId)) as { default?: MathJaxEntrypoint };
+  const module = (await import( moduleId)) as { default?: MathJaxEntrypoint };
   const entrypoint = module.default;
   if (!entrypoint || typeof entrypoint.init !== "function") {
     throw new Error("MathJax entrypoint is unavailable.");
@@ -392,10 +387,6 @@ async function initializeWorkerRuntimeOnce(): Promise<MathJaxRuntime> {
     import("@mathjax/src/js/input/tex/textmacros/TextMacrosConfiguration.js"),
   ]);
 
-  // Override mathjax.asyncLoad (set by asyncLoad/esm.js) so that bare-specifier
-  // font imports are routed through the registered workerFontLoader (Vite lazy
-  // chunks) rather than a raw import() that fails without an import map.
-  // Falls back silently for any specifier not handled by the loader.
   const mjx = mathjax as { asyncLoad?: (name: string) => Promise<unknown> };
   if (typeof mjx.asyncLoad === "function") {
     const origAsyncLoad = mjx.asyncLoad;
@@ -404,7 +395,6 @@ async function initializeWorkerRuntimeOnce(): Promise<MathJaxRuntime> {
         try {
           return await workerFontLoader(name);
         } catch {
-          // Font subset not in the loader map; fall through to silent failure.
         }
       }
       try {
@@ -589,6 +579,7 @@ function configureBrowserMathJaxGlobal(font: MathJaxFont): void {
   const globals = globalThis as { MathJax?: Record<string, unknown> };
   const existing = isRecord(globals.MathJax) ? globals.MathJax : {};
   const existingLoader = isRecord(existing.loader) ? existing.loader : {};
+  const existingLoaderPaths = isRecord(existingLoader.paths) ? existingLoader.paths : {};
   const existingTex = isRecord(existing.tex) ? existing.tex : {};
   const existingSvg = isRecord(existing.svg) ? existing.svg : {};
   const existingOutput = isRecord(existing.output) ? existing.output : {};
@@ -609,6 +600,10 @@ function configureBrowserMathJaxGlobal(font: MathJaxFont): void {
     },
     loader: {
       ...existingLoader,
+      paths: {
+        ...existingLoaderPaths,
+        fonts: "[mathjax]/output/fonts"
+      },
       load: loaderLoad
     },
     tex: {
@@ -859,7 +854,6 @@ async function preloadMathJaxWarmupExpressions(runtime: MathJaxRuntime): Promise
     try {
       await runtime.tex2svgPromise(expression, { display: false });
     } catch {
-      // Fall back silently; measure/validate will still guard individual failures.
     }
   }
 }
@@ -907,7 +901,6 @@ function queueAsyncCachePopulate(
 
   const task = asyncRenderQueue.current
     .catch(() => {
-      // Keep the queue alive after best-effort async render failures.
     })
     .then(async () => {
       if (cache.has(params.cacheKey)) {
@@ -930,7 +923,6 @@ function queueAsyncCachePopulate(
       }
     })
     .catch(() => {
-      // Retry remains best-effort and should not surface parser diagnostics.
     });
   asyncRenderQueue.current = task.then(
     () => {},
@@ -1535,7 +1527,6 @@ function applyKnuthPlassRuntimeOptions(
     return;
   }
 
-  // Best-effort fallback for runtimes that do not expose the active output jax.
   KnuthPlassVisitor.configure({
     layoutMode,
     wrappedTextGaps,

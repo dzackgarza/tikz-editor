@@ -1,3 +1,4 @@
+import type { JSX } from "react";
 import { formatNumber } from "tikz-editor/edit/format";
 import type { NodeFontFamilyId, NodeFontSizePresetId } from "tikz-editor/edit/inspector";
 import { ColorPickerField } from "../../ColorPicker";
@@ -105,7 +106,7 @@ export function renderMultiInspectorProperty(property: MultiInspectorProperty, a
           {maybeWrapWithProvenanceTooltip(
             provenance,
             <CustomDropdown
-              ariaLabel={property.label}
+              ariaLabel={property.id === 'stroke-color' ? 'Stroke color' : property.id === 'fill-color' ? 'Fill color' : property.id === 'node-text-color' || property.id === 'adornment-text-color' ? 'Text color' : property.label}
               value={dropdownValue}
               options={dropdownOptions}
               disabled={!writable}
@@ -324,11 +325,11 @@ export function renderMultiInspectorProperty(property: MultiInspectorProperty, a
           {maybeWrapWithProvenanceTooltip(
             provenance,
             <ColorPickerField
-              ariaLabel={property.label}
+              ariaLabel={property.id === 'stroke-color' ? 'Stroke color' : property.id === 'fill-color' ? 'Fill color' : property.id === 'node-text-color' || property.id === 'adornment-text-color' ? 'Text color' : property.label}
               value={property.mixed ? null : (property.value ?? "none")}
               syntaxValue={property.mixed ? null : property.syntaxValue}
               mixed={property.mixed}
-              options={property.options}
+              allowNone={property.options.includes("none")}
               namedColorSwatches={projectNamedColorSwatches}
               disabled={!writable}
               triggerLabelClassName={valueClassName}
@@ -352,30 +353,40 @@ export function renderMultiInspectorProperty(property: MultiInspectorProperty, a
 
     if (property.kind === "fillMode") {
       const writable = property.writes.some((write) => write.writable && write.elementId.length > 0);
-      const dropdownValue: FillModeDropdownValue = property.mixed
-        ? FILL_MODE_MIXED_OPTION_VALUE
-        : property.value;
+      const iconFor = (value: string): JSX.Element => {
+        const common = { width: 14, height: 14, viewBox: "0 0 14 14", fill: "none" as const, stroke: "currentColor", strokeWidth: 1.2, "aria-hidden": true as const };
+        if (value === "none") return <svg {...common}><line x1="3" y1="3" x2="11" y2="11" /><line x1="11" y1="3" x2="3" y2="11" /></svg>;
+        if (value === "solid") return <svg {...common}><rect x="2.5" y="2.5" width="9" height="9" fill="currentColor" stroke="none" /></svg>;
+        if (value === "linear-gradient") return <svg {...common}><defs><linearGradient id={`mlg-${property.id.replace(/[^a-z0-9]/gi,'')}`} x1="0" x2="1"><stop offset="0%" stopColor="currentColor" stopOpacity="0.15"/><stop offset="100%" stopColor="currentColor"/></linearGradient></defs><rect x="2.5" y="2.5" width="9" height="9" fill={`url(#mlg-${property.id.replace(/[^a-z0-9]/gi,'')})`} /></svg>;
+        if (value === "radial-gradient") return <svg {...common}><defs><radialGradient id={`mrg-${property.id.replace(/[^a-z0-9]/gi,'')}`}><stop offset="0%" stopColor="currentColor" stopOpacity="0.15"/><stop offset="100%" stopColor="currentColor"/></radialGradient></defs><rect x="2.5" y="2.5" width="9" height="9" fill={`url(#mrg-${property.id.replace(/[^a-z0-9]/gi,'')})`} /></svg>;
+        return <svg {...common}><defs><pattern id={`mpg-${property.id.replace(/[^a-z0-9]/gi,'')}`} width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4L4 0M-1 1L1-1M3 5L5 3" stroke="currentColor" strokeWidth="0.8"/></pattern></defs><rect x="2.5" y="2.5" width="9" height="9" fill={`url(#mpg-${property.id.replace(/[^a-z0-9]/gi,'')})`} /></svg>;
+      };
       return (
         <div key={property.id} className={propertyClassName}>
-          <div className={css.propertyLabel}>{property.label}</div>
+          <div className={css.propertyLabel}>Paint type</div>
           {maybeWrapWithProvenanceTooltip(
             provenance,
-            renderFillModeDropdown(
-              {
-                label: property.label,
-                value: property.value,
-                options: property.options
-              },
-              writable,
-              (nextValue) => {
-                applyFillModeValueMany(property.writes, nextValue, property.contexts);
-                setFillAdvancedOptionsOpen(nextValue !== "solid");
-              },
-              dropdownValue,
-              valueClassName
-            ),
+            <div className={css.fillTypeRow} role="group" aria-label="Paint type">
+              {property.options.filter((o) => (o.value as string) !== "custom").map((option) => {
+                const selected = !property.mixed && property.value === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={[css.fillTypeButton, selected ? css.fillTypeButtonActive : ""].filter(Boolean).join(" ")}
+                    aria-label={option.label}
+                    aria-pressed={selected}
+                    disabled={!writable}
+                    onClick={() => { applyFillModeValueMany(property.writes, option.value, property.contexts); }}
+                  >
+                    {iconFor(option.value)}
+                  </button>
+                );
+              })}
+            </div>,
             true
           )}
+          {property.mixed ? <div className={css.propertyNote}>Mixed</div> : null}
           {renderReadOnlyReasonNote(property.readOnlyReason)}
         </div>
       );

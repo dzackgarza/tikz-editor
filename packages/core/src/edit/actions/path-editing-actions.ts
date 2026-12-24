@@ -3,11 +3,13 @@ import { worldPoint, worldVector } from "../../coords/points.js";
 import { pt } from "../../coords/scalars.js";
 import type { WorldPoint, WorldVector } from "../../coords/points.js";
 import type { EditHandle } from "../../semantic/types.js";
-import type { PathStatement, Span } from "../../ast/types.js";
+import type { CoordinateItem, PathStatement, Span } from "../../ast/types.js";
 import { rewriteCoordinate } from "../rewrite.js";
 import { replaceSpan } from "../patch.js";
 import { CM_PER_PT, formatNumber } from "../format.js";
+import { tikzColorOptions } from "../color-value.js";
 import { closestPointOnLine, closestPointOnCubic, subdivideCubicAt } from "../curve-math.js";
+import { resolvePathPositionPreset } from "../../semantic/path/path-attached.js";
 import {
   applyTextReplacements,
   lineIndentAtOffset,
@@ -18,7 +20,9 @@ import {
   analyzeExplicitPathStatement,
   buildPathBodyFromSegments,
   buildStatementText,
+  findClosestSegmentWorldPoint,
   resolveActivePathPointHandle,
+  resolveAnchorWorld,
   resolveEligibleExplicitPath,
   resolvePathControlHandle,
   type ExplicitPathAnalysis,
@@ -36,6 +40,7 @@ export type DeletePathPointAction = { elementId: string; handleId: string };
 export type SetPathPointKindAction = { elementId: string; handleId: string; pointKind: PathPointKind };
 export type AppendToPathAction = { elementId: string; end: "start" | "end"; segmentSource: string };
 export type InsertPathPointAction = { elementId: string; segmentIndex: number; point: WorldPoint };
+export type AddPathAttachedNodeAction = { elementId: string; point: WorldPoint; text: string; textColor: string };
 
 type PathEditingDeps = {
   normalizeElementIds: (elementIds: readonly string[]) => string[];
@@ -304,6 +309,7 @@ export function applyDeletePathPointAction(
     analysis,
     previousSegment,
     nextSegment,
+    editHandles,
     nextSegment.closesPath || (analysis.closed && anchorIndex === 0) ? "cycle" : undefined
   );
   if (!replacementSegment) {
@@ -394,6 +400,25 @@ export function applySetPathPointKindAction(
       patches: [rewritten.patch],
       changedSourceIds: [action.elementId]
     };
+  }
+
+  if (action.pointKind === "smooth" && previousSegment.kind !== nextSegment.kind) {
+    const curve = previousSegment.kind === "cubic" ? previousSegment : nextSegment;
+    if (curve.kind !== "cubic") return { kind: "unsupported", reason: "The selected point has no curve beside it." };
+    const controlItem = analysis.statement.items[curve === previousSegment ? curve.control2Index : curve.control1Index];
+    const control = controlItem?.kind === "Coordinate" ? resolvePathControlHandle(editHandles, action.elementId, controlItem, source) : null;
+    if (!control) return { kind: "unsupported", reason: "The curve's handle at the selected point could not be resolved." };
+    const node = handleResolution.handle.world;
+    const [lineEnd, curveEnd] = curve === previousSegment ? [afterAnchor, beforeAnchor] : [beforeAnchor, afterAnchor];
+    const away = normalizeVector(wv(node.x - lineEnd.x, node.y - lineEnd.y));
+    if (!away) return { kind: "unsupported", reason: "The straight segment at the selected point has no length." };
+    const kept = Math.hypot(control.world.x - node.x, control.world.y - node.y);
+    const length = kept > 1e-9 ? kept : Math.hypot(curveEnd.x - node.x, curveEnd.y - node.y) / 3;
+    const text = rewriteCoordinate(wp(node.x + away.x * length, node.y + away.y * length), control, source);
+    if (!text) return { kind: "unsupported", reason: "Point type rewrite failed for the curve's handle." };
+    const replacement = applyTextReplacements(source, [{ span: control.sourceRef.sourceSpan, text }]);
+    if (replacement.patches.length === 0) return { kind: "unsupported", reason: "Point is already using that handle configuration." };
+    return { kind: "success", newSource: replacement.source, patches: replacement.patches, changedSourceIds: [action.elementId] };
   }
 
   if (previousSegment.kind !== "cubic" || nextSegment.kind !== "cubic") {
@@ -569,26 +594,126 @@ function buildDeletedWorldPointReplacement(
   analysis: ExplicitPathAnalysis,
   previousSegment: ExplicitPathAnalysis["segments"][number],
   nextSegment: ExplicitPathAnalysis["segments"][number],
+  editHandles: readonly EditHandle[],
   targetRawOverride?: string
 ): string | null {
   const targetRaw = targetRawOverride ?? analysis.anchors[nextSegment.endAnchorIndex].raw;
   if (previousSegment.kind === "line" && nextSegment.kind === "line") {
     return `-- ${targetRaw}`;
   }
-  if (previousSegment.kind === "cubic" && nextSegment.kind === "cubic") {
-    const control1 = analysis.statement.items[previousSegment.control1Index];
-    const control2 = analysis.statement.items[nextSegment.control2Index];
-    if (!control1 || !control2 || control1.kind !== "Coordinate" || control2.kind !== "Coordinate") {
-      return null;
+  const sourceId = analysis.statement.id;
+  const anchors = [previousSegment.startAnchorIndex, previousSegment.endAnchorIndex, nextSegment.endAnchorIndex]
+    .map((index) => resolveAnchorWorld(editHandles, sourceId, analysis.anchors[index], source));
+  if (anchors.some((point) => point === null)) return null;
+  const [start, middle, end] = anchors as WorldPoint[];
+  const asCubic = (segment: ExplicitPathAnalysis["segments"][number], from: WorldPoint, to: WorldPoint): [WorldPoint, WorldPoint, WorldPoint, WorldPoint] | null => {
+    if (segment.kind === "line") {
+      return [from, wp(from.x + (to.x - from.x) / 3, from.y + (to.y - from.y) / 3),
+        wp(from.x + 2 * (to.x - from.x) / 3, from.y + 2 * (to.y - from.y) / 3), to];
     }
-    const control1Raw = sourceSliceForItem(source, analysis, previousSegment.control1Index);
-    const control2Raw = sourceSliceForItem(source, analysis, nextSegment.control2Index);
-    if (!control1Raw || !control2Raw) {
-      return null;
-    }
-    return `.. controls ${control1Raw} and ${control2Raw} .. ${targetRaw}`;
+    const controls = [segment.control1Index, segment.control2Index].map((index) => {
+      const item = analysis.statement.items[index];
+      return item?.kind === "Coordinate" ? resolveControlWorld(editHandles, sourceId, item, source) : null;
+    });
+    if (!controls[0] || !controls[1]) return null;
+    return [from, controls[0], controls[1], to];
+  };
+  const first = asCubic(previousSegment, start, middle);
+  const second = asCubic(nextSegment, middle, end);
+  if (!first || !second) return null;
+  const fitted = fitJoinedCubics(first, second);
+  if (!fitted) return null;
+  const coordinate = (point: WorldPoint): string =>
+    `(${formatNumber(point.x * CM_PER_PT)},${formatNumber(point.y * CM_PER_PT)})`;
+  return `.. controls ${coordinate(fitted[0])} and ${coordinate(fitted[1])} .. ${targetRaw}`;
+}
+
+function fitJoinedCubics(
+  first: readonly [WorldPoint, WorldPoint, WorldPoint, WorldPoint],
+  second: readonly [WorldPoint, WorldPoint, WorldPoint, WorldPoint]
+): [WorldPoint, WorldPoint] | null {
+  const samples = [first, second].flatMap((curve) =>
+    Array.from({ length: 17 }, (_, index) => {
+      const t = index / 16;
+      const u = 1 - t;
+      return wp(
+        u ** 3 * curve[0].x + 3 * u ** 2 * t * curve[1].x + 3 * u * t ** 2 * curve[2].x + t ** 3 * curve[3].x,
+        u ** 3 * curve[0].y + 3 * u ** 2 * t * curve[1].y + 3 * u * t ** 2 * curve[2].y + t ** 3 * curve[3].y
+      );
+    })
+  );
+  const firstLength = samples.slice(1, 17).reduce((length, point, index) =>
+    length + Math.hypot(point.x - samples[index].x, point.y - samples[index].y), 0);
+  const secondLength = samples.slice(18).reduce((length, point, index) =>
+    length + Math.hypot(point.x - samples[index + 17].x, point.y - samples[index + 17].y), 0);
+  const totalLength = firstLength + secondLength;
+  if (totalLength < 1e-9) return null;
+  const start = first[0];
+  const end = second[3];
+  const startTangent = normalizeVector(wv(first[1].x - start.x, first[1].y - start.y));
+  const endTangent = normalizeVector(wv(end.x - second[2].x, end.y - second[2].y));
+  if (!startTangent || !endTangent) return null;
+  let aa = 0; let ab = 0; let bb = 0;
+  let ar = 0; let br = 0;
+  let ua = 0; let ub = 0; let uc = 0;
+  let ux = 0; let vx = 0; let uy = 0; let vy = 0;
+  const parameter = (index: number): number => {
+    const split = firstLength / totalLength;
+    return index <= 16 ? split * index / 16 : split + (1 - split) * (index - 17) / 16;
+  };
+  for (let index = 1; index < samples.length; index++) {
+    const t = parameter(index);
+    const u = 1 - t;
+    const a = 3 * u * u * t;
+    const b = 3 * u * t * t;
+    const baselineX = (u ** 3 + a) * start.x + (b + t ** 3) * end.x;
+    const baselineY = (u ** 3 + a) * start.y + (b + t ** 3) * end.y;
+    const firstX = a * startTangent.x;
+    const firstY = a * startTangent.y;
+    const secondX = -b * endTangent.x;
+    const secondY = -b * endTangent.y;
+    const errorX = samples[index].x - baselineX;
+    const errorY = samples[index].y - baselineY;
+    aa += firstX * firstX + firstY * firstY;
+    ab += firstX * secondX + firstY * secondY;
+    bb += secondX * secondX + secondY * secondY;
+    ar += firstX * errorX + firstY * errorY;
+    br += secondX * errorX + secondY * errorY;
+    ua += a * a; ub += a * b; uc += b * b;
+    ux += a * (samples[index].x - u ** 3 * start.x - t ** 3 * end.x);
+    vx += b * (samples[index].x - u ** 3 * start.x - t ** 3 * end.x);
+    uy += a * (samples[index].y - u ** 3 * start.y - t ** 3 * end.y);
+    vy += b * (samples[index].y - u ** 3 * start.y - t ** 3 * end.y);
   }
-  return null;
+  const determinant = aa * bb - ab * ab;
+  const chordLength = Math.hypot(end.x - start.x, end.y - start.y);
+  if (Math.abs(determinant) >= 1e-12) {
+    const firstLengthFit = (ar * bb - br * ab) / determinant;
+    const secondLengthFit = (br * aa - ar * ab) / determinant;
+    if (firstLengthFit > 0 && secondLengthFit > 0 &&
+      firstLengthFit <= chordLength * 1.01 && secondLengthFit <= chordLength * 1.01) {
+      const controls: [WorldPoint, WorldPoint] = [
+        wp(start.x + firstLengthFit * startTangent.x, start.y + firstLengthFit * startTangent.y),
+        wp(end.x - secondLengthFit * endTangent.x, end.y - secondLengthFit * endTangent.y)
+      ];
+      const maxError = samples.reduce((largest, point, index) => {
+        const t = parameter(index);
+        const u = 1 - t;
+        const x = u ** 3 * start.x + 3 * u * u * t * controls[0].x +
+          3 * u * t * t * controls[1].x + t ** 3 * end.x;
+        const y = u ** 3 * start.y + 3 * u * u * t * controls[0].y +
+          3 * u * t * t * controls[1].y + t ** 3 * end.y;
+        return Math.max(largest, Math.hypot(point.x - x, point.y - y));
+      }, 0);
+      if (maxError <= Math.max(2, chordLength * 0.03)) return controls;
+    }
+  }
+  const freeDeterminant = ua * uc - ub * ub;
+  if (Math.abs(freeDeterminant) < 1e-12) return null;
+  return [
+    wp((ux * uc - vx * ub) / freeDeterminant, (uy * uc - vy * ub) / freeDeterminant),
+    wp((vx * ua - ux * ub) / freeDeterminant, (vy * ua - uy * ub) / freeDeterminant)
+  ];
 }
 
 function buildOpenPathBodyAfterDeletedPoint(
@@ -733,26 +858,6 @@ function explicitSegmentText(source: string, analysis: ExplicitPathAnalysis, seg
   return raw.replace(/\bcycle\b/u, targetRaw);
 }
 
-function resolveAnchorWorld(
-  editHandles: readonly EditHandle[],
-  sourceId: string,
-  anchor: ExplicitPathAnalysis["anchors"][number],
-  source: string
-): WorldPoint | null {
-  const handle = editHandles.find(
-    (candidate) =>
-      candidate.sourceRef.sourceId === sourceId &&
-      candidate.kind === "path-point" &&
-      candidate.sourceRef.sourceSpan.from === anchor.item.span.from &&
-      candidate.sourceRef.sourceSpan.to === anchor.item.span.to
-  );
-  if (!handle) {
-    return null;
-  }
-  const currentSourceText = source.slice(handle.sourceRef.sourceSpan.from, handle.sourceRef.sourceSpan.to);
-  return currentSourceText === handle.sourceText ? handle.world : null;
-}
-
 function smoothControlPositions(anchor: WorldPoint, previousControl: WorldPoint, nextControl: WorldPoint): { prev: WorldPoint; next: WorldPoint } {
   const prevLength = Math.hypot(anchor.x - previousControl.x, anchor.y - previousControl.y);
   const nextLength = Math.hypot(nextControl.x - anchor.x, nextControl.y - anchor.y);
@@ -809,7 +914,6 @@ export function applyAppendToPathAction(
   if (action.end === "end") {
     newBody = `${existingBody} ${action.segmentSource}`;
   } else {
-    // Prepend: new segments go before the existing first anchor
     newBody = `${action.segmentSource} ${existingBody}`;
   }
 
@@ -887,7 +991,6 @@ export function applyInsertPathPointAction(
     return { kind: "unsupported", reason: "Unsupported segment kind for point insertion." };
   }
 
-  // Rebuild the path body with the segment replaced
   const bodyParts = [analysis.anchors[0].raw];
   for (let i = 0; i < analysis.segments.length; i++) {
     const seg = analysis.segments[i];
@@ -896,7 +999,6 @@ export function applyInsertPathPointAction(
     } else if (!seg.closesPath) {
       bodyParts.push(seg.raw);
     } else {
-      // Closing segment not being replaced — keep it
       bodyParts.push(seg.raw);
     }
   }
@@ -920,21 +1022,60 @@ export function applyInsertPathPointAction(
 function resolveControlWorld(
   editHandles: readonly EditHandle[],
   sourceId: string,
-  coordinate: { span: { from: number; to: number } },
+  coordinate: CoordinateItem,
   source: string
 ): WorldPoint | null {
-  const handle = editHandles.find(
-    (candidate) =>
-      candidate.sourceRef.sourceId === sourceId &&
-      candidate.kind === "path-control" &&
-      candidate.sourceRef.sourceSpan.from === coordinate.span.from &&
-      candidate.sourceRef.sourceSpan.to === coordinate.span.to
-  );
-  if (!handle) {
-    return null;
+  return resolvePathControlHandle(editHandles, sourceId, coordinate, source)?.world ?? null;
+}
+
+export function applyAddPathAttachedNodeAction(
+  source: string,
+  editHandles: EditHandle[],
+  action: AddPathAttachedNodeAction,
+  parseOptions: EditParseOptions = {}
+): EditActionResultLike {
+  const resolved = resolveEligibleExplicitPath(source, action.elementId, parseOptions, { allowAttachedNodes: true });
+  if (resolved.kind !== "eligible") {
+    return { kind: "unsupported", reason: resolved.reason };
   }
-  const currentSourceText = source.slice(handle.sourceRef.sourceSpan.from, handle.sourceRef.sourceSpan.to);
-  return currentSourceText === handle.sourceText ? handle.world : null;
+  const analysis = resolved.analysis;
+  const closest = findClosestSegmentWorldPoint(editHandles, action.elementId, analysis, action.point, source);
+  if (!closest) {
+    return { kind: "unsupported", reason: "Could not resolve the path's segment positions." };
+  }
+  const segment = analysis.segments[closest.segmentIndex];
+  const from = resolveAnchorWorld(editHandles, action.elementId, analysis.anchors[segment.startAnchorIndex], source);
+  const to = resolveAnchorWorld(editHandles, action.elementId, analysis.anchors[segment.endAnchorIndex], source);
+  if (!from || !to) {
+    return { kind: "unsupported", reason: "Could not resolve segment endpoint positions." };
+  }
+  const { preset, snappedT } = resolvePathPositionPreset(closest.t, { kind: "line", from, to });
+  const options: string[] = [preset ?? `pos=${formatNumber(snappedT)}`];
+  const cross = closest.tangent.x * (action.point.y - closest.point.y) - closest.tangent.y * (action.point.x - closest.point.x);
+  options.push(cross >= 0 ? "auto" : "auto=right");
+  if (action.textColor !== "black") {
+    options.push(...tikzColorOptions("text", action.textColor));
+  }
+  const node = `node[${options.join(",")}] {${action.text}}`;
+
+  const bodyParts = [analysis.anchors[0].raw];
+  for (const [index, candidate] of analysis.segments.entries()) {
+    bodyParts.push(index === closest.segmentIndex ? `${candidate.raw} ${node}` : candidate.raw);
+  }
+  const rewritten = replaceSourceSpan(
+    source,
+    analysis.statement.span,
+    buildStatementText(source, analysis, bodyParts.join(" "))
+  );
+  if (!rewritten) {
+    return { kind: "unsupported", reason: "Adding the label would not change the source." };
+  }
+  return {
+    kind: "success",
+    newSource: rewritten.source,
+    patches: [rewritten.patch],
+    changedSourceIds: [action.elementId]
+  };
 }
 
 function normalizeVector(vector: WorldVector): WorldVector | null {

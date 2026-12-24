@@ -1,6 +1,6 @@
 import { Fragment, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
 import type { EditHandle, NodeAnchorTarget } from "tikz-editor/semantic/types";
-import type { WorldPoint } from "../coords/types";
+import type { SvgPoint, WorldPoint } from "../coords/types";
 import type { ResizeRole } from "tikz-editor/edit/actions";
 import type { SnapLine } from "tikz-editor/edit/snapping";
 import type { SvgViewBox } from "tikz-editor/svg/types";
@@ -17,6 +17,9 @@ import type {
 } from "./types";
 import { fmt, worldToSvgPoint } from "./geometry";
 import css from "./CanvasPanel.module.css";
+import { useSettingsStore } from "../../settings/useSettingsStore";
+import { useEditorStore } from "../../store/store";
+import { cssColorForToken } from "../ColorPicker";
 
 const SNAP_GAP_ARROW_MARKER_ID = "snap-gap-arrow-marker";
 const TOOL_PREVIEW_NODE_RADIUS_PX = 12;
@@ -41,10 +44,10 @@ export type ToolPreview =
     }
   | {
       kind: "freehand";
-      segments: Array<
+      segments: Array<(
         | { kind: "line"; x1: number; y1: number; x2: number; y2: number }
         | { kind: "bezier"; x1: number; y1: number; c1x: number; c1y: number; c2x: number; c2y: number; x2: number; y2: number }
-      >;
+      ) & { start: boolean }>;
     }
   | { kind: "grid"; x: number; y: number; width: number; height: number; verticalLines: number[]; horizontalLines: number[] }
   | { kind: "rect"; x: number; y: number; width: number; height: number }
@@ -57,6 +60,7 @@ const SNAP_GAP_LABEL_FONT_PX = 9;
 const SNAP_GAP_LABEL_HEIGHT_PX = 13;
 const SNAP_GAP_LABEL_CHAR_PX = 5.4;
 const SNAP_GAP_LABEL_PADDING_PX = 6;
+const SNAP_TARGET_LABEL_RISE_PX = 14;
 
 function formatGapDistanceCm(distancePt: number): string {
   return Number((distancePt / PT_PER_CM).toFixed(2)).toString();
@@ -154,6 +158,36 @@ export function SnapOverlay({
         </marker>
       </defs>
       {snapLines.map((line, index) => {
+        if (line.type === "target") {
+          const point = worldToSvgPoint(line.point, viewBox);
+          return (
+            <g key={`snap-target-${index}`} data-snap-target={line.label}>
+              <line
+                x1={point.x - snapCrossSize}
+                y1={point.y - snapCrossSize}
+                x2={point.x + snapCrossSize}
+                y2={point.y + snapCrossSize}
+                className={css.snapLine}
+                strokeWidth={snapStrokeWidth}
+              />
+              <line
+                x1={point.x - snapCrossSize}
+                y1={point.y + snapCrossSize}
+                x2={point.x + snapCrossSize}
+                y2={point.y - snapCrossSize}
+                className={css.snapLine}
+                strokeWidth={snapStrokeWidth}
+              />
+              <SnapLabelPill
+                x={point.x}
+                y={point.y - SNAP_TARGET_LABEL_RISE_PX * worldPerPx}
+                text={line.label}
+                worldPerPx={worldPerPx}
+              />
+            </g>
+          );
+        }
+
         if (line.type === "points") {
           const points = line.points.map((point) => worldToSvgPoint(point, viewBox));
           const first = points[0];
@@ -326,6 +360,11 @@ export function ToolPreviewOverlay({
   handleStrokeWidth: number;
   previewArrowPoints: (x1: number, y1: number, x2: number, y2: number, size: number) => string;
 }) {
+  const penWidth = useSettingsStore((state) => state.settings.toolbar.penWidth);
+  const penStyle = useSettingsStore((state) => state.settings.toolbar.penStyle);
+  const penOpacity = useSettingsStore((state) => state.settings.toolbar.penOpacity);
+  const penDashes = penStyle === "dashed" ? "3 3" : penStyle === "dotted" ? `${penWidth} 2` : undefined;
+  const penColor = cssColorForToken(useEditorStore((state) => state.creationStrokeColor)) ?? undefined;
   if (!toolPreview) {
     return null;
   }
@@ -478,27 +517,16 @@ export function ToolPreviewOverlay({
         </g>
       )}
       {toolPreview.kind === "freehand" && (
-        <g>
-          {toolPreview.segments.map((segment, index) =>
-            segment.kind === "line" ? (
-              <line
-                key={`freehand-line-${index}`}
-                x1={segment.x1}
-                y1={segment.y1}
-                x2={segment.x2}
-                y2={segment.y2}
-                className={css.toolPreviewStroke}
-                strokeWidth={handleStrokeWidth}
-              />
-            ) : (
-              <path
-                key={`freehand-bezier-${index}`}
-                d={`M ${fmt(segment.x1)},${fmt(segment.y1)} C ${fmt(segment.c1x)},${fmt(segment.c1y)} ${fmt(segment.c2x)},${fmt(segment.c2y)} ${fmt(segment.x2)},${fmt(segment.y2)}`}
-                className={css.toolPreviewStroke}
-                strokeWidth={handleStrokeWidth}
-              />
-            )
-          )}
+        <g data-tool-preview="freehand" style={{ stroke: penColor, strokeOpacity: penOpacity, strokeDasharray: penDashes }}>
+          {}
+          <path
+            d={toolPreview.segments.map((segment, index) =>
+              (index === 0 || segment.start ? `M ${fmt(segment.x1)},${fmt(segment.y1)} ` : "") + (segment.kind === "line"
+                ? `L ${fmt(segment.x2)},${fmt(segment.y2)}`
+                : `C ${fmt(segment.c1x)},${fmt(segment.c1y)} ${fmt(segment.c2x)},${fmt(segment.c2y)} ${fmt(segment.x2)},${fmt(segment.y2)}`)).join(" ")}
+            className={css.toolPreviewStroke}
+            strokeWidth={penWidth}
+          />
         </g>
       )}
       {toolPreview.kind === "grid" && (
@@ -644,6 +672,42 @@ export function NodePositionLinkOverlay({
   );
 }
 
+export function StrokeHighlightLayer({
+  hitRegions,
+  selectedIds,
+  hoveredId
+}: {
+  hitRegions: readonly HitRegion[];
+  selectedIds: ReadonlySet<string>;
+  hoveredId: string | null;
+}) {
+  return (
+    <g pointerEvents="none">
+      {hitRegions.flatMap((region) => {
+        const selected = selectedIds.has(region.targetId);
+        if (!selected && hoveredId !== region.targetId) return [];
+        const marks = {
+          className: selected ? css.selectedStroke : css.hoveredStroke,
+          "data-selection-highlight": selected ? region.targetId : undefined,
+          "data-hover-highlight": selected ? undefined : region.targetId
+        };
+        if (region.shape === "path") {
+          const transform = region.transform
+            ? `matrix(${fmt(region.transform.a)} ${fmt(region.transform.b)} ${fmt(region.transform.c)} ${fmt(region.transform.d)} ${fmt(region.transform.e)} ${fmt(region.transform.f)})`
+            : undefined;
+          return [<path key={region.key} d={region.d} transform={transform} {...marks} />];
+        }
+        if (region.shape === "circle") return [<circle key={region.key} cx={region.cx} cy={region.cy} r={region.r} {...marks} />];
+        if (region.shape === "ellipse") {
+          return [<ellipse key={region.key} cx={region.cx} cy={region.cy} rx={region.rx} ry={region.ry}
+            transform={Math.abs(region.rotation) > 1e-6 ? `rotate(${fmt(-region.rotation)} ${fmt(region.cx)} ${fmt(region.cy)})` : undefined} {...marks} />];
+        }
+        return [];
+      })}
+    </g>
+  );
+}
+
 export function HitRegionLayer({
   hitRegions,
   hoveredElementId,
@@ -714,6 +778,7 @@ export function HitRegionLayer({
         const cursor =
           cursorByTargetId
             ? cursorOverride ?? "default"
+          : toolMode === "erase" ? "crosshair"
           : toolMode === "select"
             ? region.shape === "rect" && region.matrixEdgeSelection
               ? region.matrixEdgeSelection.cursor
@@ -732,7 +797,7 @@ export function HitRegionLayer({
         const className = [css.hitRegion, isHovered ? css.hitRegionHovered : ""].filter(Boolean).join(" ");
         const bucketUsesFillHitArea = toolMode === "addBucket" && shouldUseBucketFillHitArea(region);
         const pointerEvents =
-          toolMode === "select"
+          toolMode === "select" || toolMode === "erase"
             ? region.pointerMode === "stroke"
               ? "stroke"
               : region.shape === "rect"
@@ -751,7 +816,7 @@ export function HitRegionLayer({
               : "none";
 
         const onEnter = () => {
-          if (toolMode === "select") {
+          if (toolMode === "select" || toolMode === "erase") {
             onHoverChange(region.targetId);
             return;
           }
@@ -760,7 +825,7 @@ export function HitRegionLayer({
           }
         };
         const onLeave = () => {
-          if (toolMode === "select" || toolMode === "addBucket") onHoverChange(null);
+          if (toolMode === "select" || toolMode === "erase" || toolMode === "addBucket") onHoverChange(null);
         };
 
         if (region.shape === "path") {
@@ -901,12 +966,16 @@ function shouldUseBucketFillHitArea(region: HitRegion): boolean {
 
 export function SelectionOverlay({
   marqueeBounds,
+  marqueeShape,
+  marqueePoints,
   selectionBoxes,
   adornmentHighlightBoxes,
   adornmentConnectors,
   selectionStrokeWidth
 }: {
   marqueeBounds: AdornmentHighlightBox["bounds"] | null;
+  marqueeShape: "freehand" | "ellipse" | "rectangle";
+  marqueePoints: SvgPoint[];
   selectionBoxes: ReadonlyArray<SelectionBoxDisplay>;
   adornmentHighlightBoxes: ReadonlyArray<AdornmentHighlightBox>;
   adornmentConnectors: ReadonlyArray<AdornmentConnectorDisplay>;
@@ -969,7 +1038,21 @@ export function SelectionOverlay({
             strokeWidth={selectionStrokeWidth}
           />
         ))}
-        {marqueeBounds && (
+        {marqueeBounds && marqueeShape === "freehand" && marqueePoints.length > 1 && <polygon
+          className={css.marqueeRect}
+          points={marqueePoints.map((point) => `${point.x},${point.y}`).join(" ")}
+          fill="none"
+          strokeWidth={selectionStrokeWidth}
+        />}
+        {marqueeBounds && marqueeShape === "ellipse" && <ellipse
+          className={css.marqueeRect}
+          cx={(marqueeBounds.minX + marqueeBounds.maxX) / 2}
+          cy={(marqueeBounds.minY + marqueeBounds.maxY) / 2}
+          rx={Math.max(0.001, (marqueeBounds.maxX - marqueeBounds.minX) / 2)}
+          ry={Math.max(0.001, (marqueeBounds.maxY - marqueeBounds.minY) / 2)}
+          strokeWidth={selectionStrokeWidth}
+        />}
+        {marqueeBounds && marqueeShape === "rectangle" && (
           <rect
             className={css.marqueeRect}
             x={marqueeBounds.minX}
@@ -1046,15 +1129,24 @@ export function SelectionDragLayer({
 
 export function HandleOverlay({
   handleDisplays,
+  selectedNodeHandleIds,
+  hoveredHandleId,
+  onHandleHover,
   handleHalfSize,
   handleStrokeWidth,
   onHandlePointerDown,
   onElementPointerDown,
   onElementContextMenu,
   onResizeHandlePointerDown,
-  onRotateHandlePointerDown
+  onRotateHandlePointerDown,
+  onGroupScaleHandlePointerDown,
+  onGroupRotateHandlePointerDown,
+  onShearHandlePointerDown
 }: {
   handleDisplays: readonly HandleDisplay[];
+  selectedNodeHandleIds: ReadonlySet<string>;
+  hoveredHandleId: string | null;
+  onHandleHover: (handleId: string | null) => void;
   handleHalfSize: number;
   handleStrokeWidth: number;
   onHandlePointerDown: (event: ReactPointerEvent<SVGElement>, handle: EditHandle) => void;
@@ -1078,10 +1170,67 @@ export function HandleOverlay({
     centerPivotWorld: WorldPoint,
     cursor: string
   ) => void;
+  onGroupScaleHandlePointerDown: (event: ReactPointerEvent<SVGElement>, cornerWorld: WorldPoint, pivotWorld: WorldPoint) => void;
+  onShearHandlePointerDown: (event: ReactPointerEvent<SVGElement>, display: Extract<HandleDisplay, { kind: "shear" }>) => void;
+  onGroupRotateHandlePointerDown: (event: ReactPointerEvent<SVGElement>, centerWorld: WorldPoint) => void;
 }) {
   return (
     <g className={css.handleOverlay}>
       {handleDisplays.map((display) => {
+        if (display.kind === "group-scale") {
+          return (
+            <rect
+              key={display.key}
+              className={css.handle}
+              x={display.point.x - handleHalfSize}
+              y={display.point.y - handleHalfSize}
+              width={handleHalfSize * 2}
+              height={handleHalfSize * 2}
+              strokeWidth={handleStrokeWidth}
+              style={{ cursor: display.cursor }}
+              onPointerDown={(event) => onGroupScaleHandlePointerDown(event, display.cornerWorld, display.pivotWorld)}
+              data-handle-kind="group-scale"
+              data-resize-role={display.role}
+            />
+          );
+        }
+        if (display.kind === "group-rotate") {
+          const rotateRadius = handleHalfSize * 1.3;
+          const glyphScale = rotateRadius * 1.4 / 16;
+          const onGroupRotatePointerDown = (event: ReactPointerEvent<SVGElement>) => onGroupRotateHandlePointerDown(event, display.centerWorld);
+          return (
+            <g key={display.key}>
+              <line className={`${css.rotateHandleStem} ${css.rotateHandleCursor}`} x1={display.anchor.x} y1={display.anchor.y}
+                x2={display.point.x} y2={display.point.y} strokeWidth={1.2} onPointerDown={onGroupRotatePointerDown} data-handle-kind="group-rotate-stem" />
+              <circle className={`${css.handle} ${css.rotateHandleCircle} ${css.rotateHandleCursor}`} cx={display.point.x} cy={display.point.y}
+                r={rotateRadius} strokeWidth={handleStrokeWidth * 0.75} onPointerDown={onGroupRotatePointerDown}
+                data-testid="canvas-rotate-handle" data-handle-kind="group-rotate" />
+              <g className={css.rotateHandleGlyph}
+                transform={`translate(${fmt(display.point.x)} ${fmt(display.point.y)}) scale(${fmt(glyphScale)}) translate(-8 -8)`}>
+                <path d={ROTATE_GLYPH_PATH_1} />
+                <path d={ROTATE_GLYPH_PATH_2} />
+              </g>
+            </g>
+          );
+        }
+        if (display.kind === "shear") {
+          return (
+            <rect
+              key={display.key}
+              className={css.handle}
+              x={display.point.x - handleHalfSize}
+              y={display.point.y - handleHalfSize}
+              width={handleHalfSize * 2}
+              height={handleHalfSize * 2}
+              strokeWidth={handleStrokeWidth}
+              style={{ cursor: display.cursor }}
+              onPointerDown={(event) => onShearHandlePointerDown(event, display)}
+              data-handle-kind="shear"
+              data-source-id={display.elementId}
+              data-resize-role={display.role}
+            />
+          );
+        }
         const onPointerDown = (event: ReactPointerEvent<SVGElement>) => {
           if (display.kind === "move-handle") {
             onHandlePointerDown(event, display.handle);
@@ -1119,7 +1268,7 @@ export function HandleOverlay({
                 y1={display.anchor.y}
                 x2={display.point.x}
                 y2={display.point.y}
-                strokeWidth={handleStrokeWidth}
+                strokeWidth={1.2}
                 onPointerDown={onPointerDown}
                 onContextMenu={onContextMenu}
                 data-handle-kind="rotate-element-stem"
@@ -1160,11 +1309,14 @@ export function HandleOverlay({
               cy={display.point.y}
               r={handleHalfSize}
               strokeWidth={handleStrokeWidth}
-              style={{ cursor: display.cursor }}
+              style={{ cursor: display.cursor, fill: display.kind === "move-handle" && (selectedNodeHandleIds.has(display.handle.id) || hoveredHandleId === display.handle.id) ? "var(--accent)" : undefined }}
+              onPointerEnter={() => onHandleHover(display.handle.id)}
+              onPointerLeave={() => onHandleHover(null)}
               onPointerDown={onPointerDown}
               onContextMenu={onContextMenu}
               data-handle-kind={display.kind}
               data-source-id={display.handle.sourceRef.sourceId}
+              data-selected={selectedNodeHandleIds.has(display.handle.id) || undefined}
             />
           );
         }
@@ -1183,11 +1335,14 @@ export function HandleOverlay({
                 ? `rotate(${fmt(display.rotationDeg)} ${fmt(display.point.x)} ${fmt(display.point.y)})`
                 : undefined
             }
-            style={{ cursor: display.cursor }}
+            style={{ cursor: display.cursor, fill: display.kind === "move-handle" && (selectedNodeHandleIds.has(display.handle.id) || hoveredHandleId === display.handle.id) ? "var(--accent)" : undefined }}
+            onPointerEnter={() => onHandleHover(display.kind === "move-handle" ? display.handle.id : null)}
+            onPointerLeave={() => onHandleHover(null)}
             onPointerDown={onPointerDown}
             onContextMenu={onContextMenu}
             data-handle-kind={display.kind}
             data-source-id={display.kind === "move-handle" ? display.handle.sourceRef.sourceId : display.elementId}
+            data-selected={(display.kind === "move-handle" && selectedNodeHandleIds.has(display.handle.id)) || undefined}
             data-resize-role={display.kind === "resize-element" ? display.role : undefined}
           />
         );

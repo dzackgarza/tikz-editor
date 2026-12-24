@@ -3,6 +3,7 @@ import type { ResizeRole } from "tikz-editor/edit/actions";
 import { mapWorldTransformToSvgTransform, svgPoint, svgBounds, worldPoint, worldVector, worldTransform, pt } from "tikz-editor/coords/index";
 import { parseCoordinateLike, parseLength } from "tikz-editor/semantic/coords/parse-length";
 import { resolveTransformInspectorMutationContextFromOptionEntries } from "tikz-editor/edit/property-write-builders";
+import { pathCommandBoundsInWorld } from "tikz-editor/edit/snapping";
 import type { OptionListAst } from "tikz-editor/options/types";
 import {
   isFrameLocalCoordinateEditHandle,
@@ -336,49 +337,13 @@ export function constrainBoundsToClipChain(
 }
 
 function pathCommandBoundsInSvg(commands: readonly ScenePathCommand[], viewBox: SvgViewBox): SvgBounds | null {
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  let previous: SvgPoint | null = null;
-
-  const includePoint = (point: SvgPoint) => {
-    minX = Math.min(minX, point.x);
-    minY = Math.min(minY, point.y);
-    maxX = Math.max(maxX, point.x);
-    maxY = Math.max(maxY, point.y);
-  };
-
-  for (const command of commands) {
-    if (command.kind === "Z") continue;
-
-    if (command.kind === "C") {
-      includePoint(worldToSvgPoint(command.c1, viewBox));
-      includePoint(worldToSvgPoint(command.c2, viewBox));
-    }
-
-    if (command.kind === "A") {
-      if (previous) {
-        includePoint(svgPoint(pt(previous.x - command.rx), pt(previous.y - command.ry)));
-        includePoint(svgPoint(pt(previous.x + command.rx), pt(previous.y + command.ry)));
-      }
-      const to = worldToSvgPoint(command.to, viewBox);
-      includePoint(svgPoint(pt(to.x - command.rx), pt(to.y - command.ry)));
-      includePoint(svgPoint(pt(to.x + command.rx), pt(to.y + command.ry)));
-      previous = to;
-      continue;
-    }
-
-    const point = worldToSvgPoint(command.to, viewBox);
-    includePoint(point);
-    previous = point;
-  }
-
-  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+  const bounds = pathCommandBoundsInWorld(commands);
+  if (!bounds) {
     return null;
   }
-
-  return svgBounds(pt(minX), pt(minY), pt(maxX), pt(maxY));
+  const topLeft = worldToSvgPoint(worldPoint(bounds.minX, bounds.maxY), viewBox);
+  const bottomRight = worldToSvgPoint(worldPoint(bounds.maxX, bounds.minY), viewBox);
+  return svgBounds(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y);
 }
 
 function intersectBounds(a: SvgBounds, b: SvgBounds): SvgBounds | null {

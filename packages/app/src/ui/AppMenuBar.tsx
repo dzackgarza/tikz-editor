@@ -2,29 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import type { AppMenuDefinition, AppMenuItem } from "../app-menu";
 import type { CommandBindings } from "./editor-command-runtime";
 import { useWorkspaceListStore } from "../store/workspace-list-store";
+import { menuShortcutLabel } from "../settings/keybindings";
+import { useSettingsStore } from "../settings/useSettingsStore";
 import { BUILT_IN_WORKSPACES } from "./DockLayout";
 import { applyWorkspace, findActiveWorkspaceId } from "./workspace-apply";
 import css from "./AppMenuBar.module.css";
-
-const IS_MAC_PLATFORM =
-  typeof navigator !== "undefined" &&
-  /(mac|iphone|ipad)/i.test(navigator.platform);
-
-function formatAccelerator(accelerator: string | undefined): string {
-  if (!accelerator) {
-    return "";
-  }
-
-  return accelerator
-    .split("+")
-    .map((part) => {
-      if (part === "CmdOrCtrl") {
-        return IS_MAC_PLATFORM ? "Cmd" : "Ctrl";
-      }
-      return part;
-    })
-    .join(IS_MAC_PLATFORM ? " " : "+");
-}
 
 function MenuPopup({
   items,
@@ -39,6 +21,7 @@ function MenuPopup({
   bindings: CommandBindings;
   onCommandRun: () => void;
 }) {
+  const keybindings = useSettingsStore((state) => state.settings.keybindings);
   const userWorkspaces = useWorkspaceListStore((s) => s.userWorkspaces);
   const activeWorkspaceId = findActiveWorkspaceId();
   const hasWorkspaceList = items.some((item) => item.kind === "workspace-list");
@@ -150,7 +133,7 @@ function MenuPopup({
           >
             {hasCheckItems ? <span className={css.check}>{binding.checked ? "✓" : ""}</span> : null}
             <span className={css.label}>{item.label}</span>
-            <span className={css.shortcut}>{formatAccelerator(item.accelerator)}</span>
+            <span className={css.shortcut}>{menuShortcutLabel(item.commandId, keybindings)}</span>
           </button>
         );
       })}

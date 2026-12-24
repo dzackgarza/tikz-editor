@@ -5,6 +5,7 @@ import {
   catmullRomToBezierSegments,
   createFreehandToolDraft,
   generateFreehandToolSource,
+  interpretFreehandToolSource,
   resolveFreehandPreviewSegments,
   simplifyFreehandPoints
 } from "../../packages/app/src/ui/canvas-panel/freehand-tool.js";
@@ -53,10 +54,10 @@ describe("freehand-tool", () => {
   it("returns null for degenerate drafts and a TikZ draw statement for valid drafts", () => {
     const degenerate = createFreehandToolDraft(wp(cm(0), cm(0)), 1);
     const withTwoPoints = appendFreehandToolPoint(degenerate, wp(cm(0.8), cm(0)));
-    expect(generateFreehandToolSource(withTwoPoints, 1, 16)).toBeNull();
+    expect(generateFreehandToolSource(withTwoPoints)).toBeNull();
 
     const withThreePoints = appendFreehandToolPoint(withTwoPoints, wp(cm(2), cm(1.2)));
-    const source = generateFreehandToolSource(withThreePoints, 1, 16);
+    const source = generateFreehandToolSource(withThreePoints);
     expect(source).not.toBeNull();
     expect(source).toContain("\\draw");
     expect(source).toContain(".. controls");
@@ -71,34 +72,29 @@ describe("freehand-tool", () => {
       return index === 0 ? currentDraft : appendFreehandToolPoint(currentDraft, point);
     }, createFreehandToolDraft(wp(cm(0), cm(0)), 1));
 
-    const source = generateFreehandToolSource(draft, 1, 16, { strokeColor: "red" });
+    const source = generateFreehandToolSource(draft, { strokeColor: "red" });
     expect(source).not.toBeNull();
     expect(source).toContain("\\draw[draw=red]");
   });
 
-  it("uses smoothing tolerance when generating source output", () => {
-    const points = [
-      wp(cm(0), cm(0)),
-      wp(cm(0.45), cm(0.02)),
-      wp(cm(0.9), cm(0.04)),
-      wp(cm(1.35), cm(0.03)),
-      wp(cm(1.8), cm(0.01))
-    ];
+  it("fits fewer curve segments to a stroke at a larger tolerance", () => {
+    const points = Array.from({ length: 41 }, (_, index) =>
+      wp(cm(index * 0.1), cm(0.3 * Math.sin(index * 0.6))));
     let draft = createFreehandToolDraft(points[0], 1);
     for (let i = 1; i < points.length; i += 1) {
       draft = appendFreehandToolPoint(draft, points[i]);
     }
 
-    const lowSmoothing = generateFreehandToolSource(draft, 1, 4);
-    const highSmoothing = generateFreehandToolSource(draft, 1, 32);
-    expect(lowSmoothing).not.toBeNull();
-    expect(highSmoothing).not.toBeNull();
-    const lowControls = (lowSmoothing?.match(/\.\. controls/g) ?? []).length;
-    const highControls = (highSmoothing?.match(/\.\. controls/g) ?? []).length;
-    expect(lowControls).toBeGreaterThan(highControls);
+    const tight = interpretFreehandToolSource(draft, 1, { preserveCurve: true, toleranceWorld: cm(0.02) });
+    const loose = interpretFreehandToolSource(draft, 1, { preserveCurve: true, toleranceWorld: cm(0.5) });
+    expect(tight?.kind).toBe("curve");
+    expect(loose?.kind).toBe("curve");
+    const tightControls = (tight?.source.match(/\.\. controls/g) ?? []).length;
+    const looseControls = (loose?.source.match(/\.\. controls/g) ?? []).length;
+    expect(tightControls).toBeGreaterThan(looseControls);
   });
 
-  it("uses smoothing tolerance for preview segment simplification", () => {
+  it("previews one curve segment between each two sampled points", () => {
     const points = [
       wp(cm(0), cm(0)),
       wp(cm(0.45), cm(0.02)),
@@ -111,8 +107,7 @@ describe("freehand-tool", () => {
       draft = appendFreehandToolPoint(draft, points[i]);
     }
 
-    const lowSmoothing = resolveFreehandPreviewSegments(draft, 4, 1);
-    const highSmoothing = resolveFreehandPreviewSegments(draft, 32, 1);
-    expect(lowSmoothing.length).toBeGreaterThan(highSmoothing.length);
+    const segments = resolveFreehandPreviewSegments(draft);
+    expect(segments.map((segment) => segment.to)).toEqual(points.slice(1));
   });
 });

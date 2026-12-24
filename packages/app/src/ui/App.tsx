@@ -12,7 +12,8 @@ import { computeSnapshot, makeEmptySnapshot, setMathJaxFont, type ComputeRequest
 import { applyEditAction } from "tikz-editor/edit/actions";
 import { getRepeatSelectionEligibility } from "tikz-editor/edit/actions/repeat";
 import { collectSourceWorldBounds } from "tikz-editor/edit/snapping";
-import { PT_PER_CM } from "tikz-editor/edit/format";
+import { axisLatticeScale } from "tikz-editor/edit/lattice-units";
+import { resolveFigureCoordinateFrame } from "tikz-editor/edit/coordinate-frame";
 import { pt, worldPoint } from "tikz-editor/coords";
 import { emitSvgModel, type SvgRenderModel } from "tikz-editor/svg";
 import type { SceneFigure } from "tikz-editor/semantic/types";
@@ -20,11 +21,11 @@ import { createMinimalTikzSourceArtifact } from "tikz-editor/export/index";
 import { installAppProfilingRecorder, readAppProfilingSnapshot, resetAppProfilingSession } from "../profiling";
 import { AppMenuBar } from "./AppMenuBar";
 import { Toolbar } from "./Toolbar";
-import { DockLayout } from "./DockLayout";
+import { DockLayout, getDockLayoutHandle } from "./DockLayout";
 import { StatusBar } from "./StatusBar";
 import { isCodeMirrorEventTarget } from "./editor-commands";
-import { useEditorCommandRuntime } from "./editor-command-runtime";
-import { toolModeFromShortcut } from "./tool-config";
+import { useEditorCommandRuntime, isCanvasCommandId } from "./editor-command-runtime";
+import { SHORTCUT_COMMANDS, matchesCommand, isShortcutCommandInScope } from "../settings/keybindings";
 import { createSingleFlightScheduler } from "./compute-scheduler";
 import { computeTrigger } from "./compute-trigger";
 import { buildRepeatPreviewScene } from "./repeat-preview";
@@ -32,6 +33,7 @@ import { useSettingsStore } from "../settings/useSettingsStore";
 import { getActiveEditorPlatform } from "../platform/current";
 import css from "./App.module.css";
 import "./variables.css";
+import { useAppliedColorScheme } from "./useAppliedColorScheme";
 import { TabStrip } from "./TabStrip";
 import type { UnsavedChangesDecision } from "./UnsavedChangesModal";
 import type { FileConflictDecision } from "./FileConflictModal";
@@ -61,11 +63,6 @@ const OpenExampleModal = lazy(async () => {
 const OpenFromArxivModal = lazy(async () => {
   const mod = await import("./OpenFromArxivModal");
   return { default: mod.OpenFromArxivModal };
-});
-
-const SettingsModal = lazy(async () => {
-  const mod = await import("./SettingsModal");
-  return { default: mod.SettingsModal };
 });
 
 const SvgExportModal = lazy(async () => {
@@ -167,7 +164,7 @@ function isEditableShortcutTarget(target: EventTarget | null): target is HTMLEle
   if (!(target instanceof HTMLElement)) {
     return false;
   }
-  return target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA";
+  return target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
 }
 
 function selectAllInEditableTarget(target: HTMLElement): boolean {
@@ -256,10 +253,8 @@ export function App() {
     activeSourceScrubSourceId: s.activeSourceScrubSourceId,
     dispatch: s.dispatch
   })));
-  const { uiFontSizePx, colorScheme, canvasInvert, mathJaxFont } = useSettingsStore(useShallow((s) => ({
+  const { uiFontSizePx, mathJaxFont } = useSettingsStore(useShallow((s) => ({
     uiFontSizePx: s.settings.general.uiFontSizePx,
-    colorScheme: s.settings.general.colorScheme,
-    canvasInvert: s.settings.general.canvasInvert,
     mathJaxFont: s.settings.rendering.mathJaxFont
   })));
   const platform = getActiveEditorPlatform();
@@ -272,7 +267,6 @@ export function App() {
     paper: null,
     selectedCandidateId: null
   });
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSaveWorkspaceModal, setShowSaveWorkspaceModal] = useState(false);
   const [showManageWorkspacesModal, setShowManageWorkspacesModal] = useState(false);
   const [showAboutModal, setShowAboutModal] = useState(false);
@@ -298,7 +292,6 @@ export function App() {
   } | null>(null);
   const [svgExportSvgResult, setSvgExportSvgResult] = useState<EmitSvgResult | null>(null);
   const [pngExportSvgResult, setPngExportSvgResult] = useState<EmitSvgResult | null>(null);
-  const [pendingAutoFit, setPendingAutoFit] = useState(false);
   const [pendingClose, setPendingClose] = useState<{ intent: CloseIntent; dirtyDocumentIds: string[] } | null>(null);
   const [pendingFileConflict, setPendingFileConflict] = useState<PendingFileConflict | null>(null);
   const requestCloseIntentRef = useRef<(intent: CloseIntent) => void>(() => {});
@@ -603,7 +596,7 @@ export function App() {
     });
   }, [activeFigureId, source]);
   const handleOpenSettingsCommand = useCallback(() => {
-    setShowSettingsModal(true);
+    window.dispatchEvent(new Event("tikz-embed-settings-request"));
   }, []);
   const handleCheckForUpdatesCommand = useCallback(() => {
     void handleManualUpdateCheck();
@@ -677,26 +670,7 @@ export function App() {
   commandRuntimeRef.current = commandRuntime;
   toolModeRef.current = toolMode;
 
-  useEffect(() => {
-    const apply = (dark: boolean) => {
-      document.documentElement.dataset.colorScheme = dark ? "dark" : "light";
-      if (dark && canvasInvert) {
-        document.documentElement.dataset.canvasInvert = "true";
-      } else {
-        delete document.documentElement.dataset.canvasInvert;
-      }
-      void platform.window?.setTheme?.(colorScheme === "system" ? null : dark ? "dark" : "light");
-    };
-    if (colorScheme === "system") {
-      const mq = window.matchMedia("(prefers-color-scheme: dark)");
-      apply(mq.matches);
-      const handler = (e: MediaQueryListEvent) => { apply(e.matches); };
-      mq.addEventListener("change", handler);
-      return () => { mq.removeEventListener("change", handler); };
-    } else {
-      apply(colorScheme === "dark");
-    }
-  }, [canvasInvert, colorScheme, platform.window]);
+  useAppliedColorScheme();
 
   useEffect(() => {
     if (!platform.updates || startupUpdateCheckStarted) {
@@ -931,13 +905,12 @@ export function App() {
     };
   }, [dispatch]);
 
-  // ── Compute pipeline ─────────────────────────────────────────────────────────
-  // Keep at most one in-flight compute; while in-flight, coalesce to the latest source.
   const changedSourceIds = useMemo(
     () => lastEditChangedSourceIds ?? (activeSourceScrubSourceId ? [activeSourceScrubSourceId] : null),
     [activeSourceScrubSourceId, lastEditChangedSourceIds]
   );
-  const trigger = computeTrigger(activeCanvasDragKind, activeSourceScrubSourceId);
+  const dragTrigger = computeTrigger(activeCanvasDragKind, activeSourceScrubSourceId);
+  const trigger = dragTrigger === "other" && lastEditPatches != null ? "append" : dragTrigger;
   const isDragComputeTrigger = trigger === "drag-element" || trigger === "drag-handle";
   if (isDragComputeTrigger && !dragRenderViewBoxRef.current && snapshot.svg?.viewBox) {
     dragRenderViewBoxRef.current = snapshot.svg.viewBox;
@@ -1071,8 +1044,6 @@ export function App() {
         });
       };
 
-      // ── Resolve snapshot for figure_index (if provided) ─────────────
-      // figure_index is 1-indexed; omit or 0 to use the active figure.
       const figureIndexArg = typeof args.figure_index === "number" ? args.figure_index : 0;
       let targetSnapshot = snapshotForDoc;
       let targetFigureId = snapshotForDoc.activeFigureId;
@@ -1104,7 +1075,6 @@ export function App() {
         }
       }
 
-      // ── get_diagnostics ───────────────────────────────────────────────
       if (event.tool === "get_diagnostics") {
         const { buildDiagnosticsText: buildDiag } = await import("./assistant-tool-handlers");
         const text = buildDiag(sourceForDoc, targetSnapshot);
@@ -1112,14 +1082,12 @@ export function App() {
         return;
       }
 
-      // ── get_element_list ──────────────────────────────────────────────
       if (event.tool === "get_element_list") {
         const { buildElementList } = await import("./assistant-tool-handlers");
         await respond(true, buildElementList(sourceForDoc, targetSnapshot));
         return;
       }
 
-      // ── get_node_anchors ──────────────────────────────────────────────
       if (event.tool === "get_node_anchors") {
         const { buildNodeAnchors } = await import("./assistant-tool-handlers");
         const nodeName = typeof args.node_name === "string" ? args.node_name : "";
@@ -1127,14 +1095,12 @@ export function App() {
         return;
       }
 
-      // ── get_bounds ────────────────────────────────────────────────────
       if (event.tool === "get_bounds") {
         const { buildBoundsText } = await import("./assistant-tool-handlers");
         await respond(true, buildBoundsText(targetSnapshot));
         return;
       }
 
-      // ── get_latest_preview_png ────────────────────────────────────────
       const hasOverlayCode = typeof args.overlay_code === "string" && args.overlay_code.length > 0;
       const hasGrid = args.show_grid != null;
       const hasZoom = args.zoom_region != null;
@@ -1142,7 +1108,6 @@ export function App() {
       let svgToRender = targetSnapshot.svg;
       let sourceMatches = targetSnapshot.source === sourceForDoc;
 
-      // If overlay_code is requested, re-render with modified source
       if (hasOverlayCode && sourceMatches) {
         try {
           const { injectOverlayCode } = await import("./assistant-tool-handlers");
@@ -1534,7 +1499,6 @@ export function App() {
         };
       },
       setCanvasTransform: (transform) => {
-        dispatch({ type: "SET_FIT_TO_CONTENT_MODE", active: false });
         requestAnimationFrame(() => {
           dispatch({ type: "SET_CANVAS_TRANSFORM", transform });
         });
@@ -1596,17 +1560,6 @@ export function App() {
     });
   }, [platform.id, snapshot.source, source]);
 
-  useEffect(() => {
-    if (!pendingAutoFit) {
-      return;
-    }
-    if (snapshot.source !== source) {
-      return;
-    }
-    dispatch({ type: "REQUEST_FIT_TO_CONTENT" });
-    setPendingAutoFit(false);
-  }, [dispatch, pendingAutoFit, snapshot.source, source]);
-
   const nativeMenuCommandState = useMemo(() => {
     const entries = Object.entries(commandRuntime.bindings).map(([commandId, binding]) => {
       const state = { enabled: binding.enabled, checked: binding.checked };
@@ -1640,7 +1593,6 @@ export function App() {
     });
   }, [menuDefinition, nativeMenuCommandState.signature, platform.menu, workspaceSignature]);
 
-  // ── Keyboard shortcuts ───────────────────────────────────────────────────────
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.defaultPrevented) {
@@ -1648,216 +1600,47 @@ export function App() {
       }
 
       const runtime = commandRuntimeRef.current;
-      const currentToolMode = toolModeRef.current;
-      const key = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && key === "f") {
-        if (runtime.runCommand(APP_MENU_COMMAND_IDS.FORMAT_TIKZ, "shortcut")) {
-          e.preventDefault();
-        }
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && key === "a") {
-        if (runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_ASSISTANT_PANEL, "shortcut")) {
-          e.preventDefault();
-        }
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "n") {
-        runtime.runCommand(APP_MENU_COMMAND_IDS.NEW_DOCUMENT, "shortcut");
-        e.preventDefault();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "w") {
-        runtime.runCommand(APP_MENU_COMMAND_IDS.CLOSE_DOCUMENT, "shortcut");
-        e.preventDefault();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "s") {
-        runtime.runCommand(APP_MENU_COMMAND_IDS.SAVE_DOCUMENT, "shortcut");
-        e.preventDefault();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "o") {
-        runtime.runCommand(APP_MENU_COMMAND_IDS.OPEN_DOCUMENT, "shortcut");
-        e.preventDefault();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "0") {
-        if (runtime.runCommand(APP_MENU_COMMAND_IDS.FIT_TO_CONTENT, "shortcut")) {
-          e.preventDefault();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === ",") {
-        if (runtime.runCommand(APP_MENU_COMMAND_IDS.OPEN_SETTINGS, "shortcut")) {
-          e.preventDefault();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === "=" || key === "+")) {
-        if (runtime.runCommand(APP_MENU_COMMAND_IDS.ZOOM_IN, "shortcut")) {
-          e.preventDefault();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "-") {
-        if (runtime.runCommand(APP_MENU_COMMAND_IDS.ZOOM_OUT, "shortcut")) {
-          e.preventDefault();
-        }
-        return;
-      }
-
-      // Ctrl+Shift+D: toggle dev panel
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === "d") {
-        runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_DEV_PANEL, "shortcut");
-        e.preventDefault();
-        return;
-      }
-
-      // Ctrl/Cmd+Shift+E: edit equation when possible, otherwise insert equation.
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && key === "e") {
-        const edited = runtime.runCommand(APP_MENU_COMMAND_IDS.EDIT_EQUATION, "shortcut");
-        if (!edited) {
-          runtime.runCommand(APP_MENU_COMMAND_IDS.INSERT_EQUATION, "shortcut");
-        }
-        e.preventDefault();
-        return;
-      }
-
+      const overrides = useSettingsStore.getState().settings.keybindings;
       const target = e.target;
       const activeElement = document.activeElement;
       const inCodeMirror = isCodeMirrorEventTarget(target) || isCodeMirrorEventTarget(activeElement);
-      if (inCodeMirror) return;
-
-      // Keep browser/field-native behavior for editable fields outside CM.
       const editableShortcutTarget = isEditableShortcutTarget(target)
-        ? target
-        : (isEditableShortcutTarget(activeElement) ? activeElement : null);
-      if (editableShortcutTarget) {
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "a") {
-          if (selectAllInEditableTarget(editableShortcutTarget)) {
-            e.preventDefault();
-          }
-        }
+        ? target : (isEditableShortcutTarget(activeElement) ? activeElement : null);
+      const canvasShortcutContext = isCanvasViewportFocused();
+      const key = e.key.toLowerCase();
+      if (editableShortcutTarget && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === "a") {
+        if (!inCodeMirror && selectAllInEditableTarget(editableShortcutTarget)) e.preventDefault();
         return;
       }
-      const canvasShortcutContext = isCanvasViewportFocused();
-
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === "escape" && currentToolMode !== "select") {
+      if ((inCodeMirror || editableShortcutTarget) && !e.ctrlKey && !e.metaKey && !e.altKey) return;
+      if (!inCodeMirror && !editableShortcutTarget && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === "escape" && toolModeRef.current !== "select") {
         dispatch({ type: "SET_TOOL_MODE", mode: "select" });
         e.preventDefault();
         return;
       }
-
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const hasTextSelection = Boolean(window.getSelection()?.toString().trim());
-
-        if (!e.shiftKey && key === "a") {
-          if (!canvasShortcutContext) {
-            return;
-          }
-          const ids = Array.from(
-            new Set(
-              (snapshotRef.current.scene?.elements ?? []).map((element) => element.sourceRef.sourceId)
-            )
-          );
-          dispatch({ type: "SELECT_RANGE", ids });
-          e.preventDefault();
-          return;
-        }
-
-        if (!e.shiftKey && key === "c") {
-          // If canvas is focused, let the native copy event fire there.
-          if (canvasShortcutContext) {
-            return;
-          }
-          // If there's a text selection anywhere, let native copy work for it.
-          if (hasTextSelection) {
-            return;
-          }
-          // Otherwise, if canvas elements are selected, copy them directly.
-          if (runtime.runCommand(APP_MENU_COMMAND_IDS.COPY, "shortcut")) {
-            e.preventDefault();
-          }
-          return;
-        }
-
-        if (!e.shiftKey && key === "x") {
-          // If canvas is focused, let the native cut event fire there.
-          if (canvasShortcutContext) {
-            return;
-          }
-          // If there's a text selection anywhere, let native cut work for it.
-          if (hasTextSelection) {
-            return;
-          }
-          // Otherwise, if canvas elements are selected, cut them directly.
-          if (runtime.runCommand(APP_MENU_COMMAND_IDS.CUT, "shortcut")) {
-            e.preventDefault();
-          }
-          return;
-        }
-
-        if (!e.shiftKey && key === "v") {
-          // If canvas is focused, let the native paste event fire there (supports DataTransfer).
-          if (canvasShortcutContext) {
-            return;
-          }
-          // Otherwise, paste directly via async clipboard API.
-          if (runtime.runCommand(APP_MENU_COMMAND_IDS.PASTE, "shortcut")) {
-            e.preventDefault();
-          }
-          return;
-        }
-
-        if (!e.shiftKey && key === "d") {
-          if (!canvasShortcutContext) {
-            return;
-          }
-          runtime.runCommand(APP_MENU_COMMAND_IDS.DUPLICATE, "shortcut");
-          e.preventDefault();
-          return;
-        }
-
-        if (!e.shiftKey && key === "g") {
-          if (!canvasShortcutContext) {
-            return;
-          }
-          runtime.runCommand(APP_MENU_COMMAND_IDS.GROUP, "shortcut");
-          e.preventDefault();
-          return;
-        }
-
-        if (e.shiftKey && key === "g") {
-          if (!canvasShortcutContext) {
-            return;
-          }
-          runtime.runCommand(APP_MENU_COMMAND_IDS.UNGROUP, "shortcut");
-          e.preventDefault();
-          return;
-        }
+      const candidates = SHORTCUT_COMMANDS
+        .filter(command => isShortcutCommandInScope(command, platform.id === "zettlr-embed"))
+        .map(command => command.id);
+      let matchedCommand = false;
+      for (const id of candidates) {
+        if (!matchesCommand(id, e, overrides)) continue;
+        const globalInField = id.startsWith("file.") || id === APP_MENU_COMMAND_IDS.FORMAT_TIKZ ||
+          id === APP_MENU_COMMAND_IDS.TOGGLE_ASSISTANT_PANEL || id === APP_MENU_COMMAND_IDS.ZOOM_IN || id === APP_MENU_COMMAND_IDS.ZOOM_OUT;
+        if ((inCodeMirror || editableShortcutTarget) && !globalInField) continue;
+        if ([APP_MENU_COMMAND_IDS.SELECT_ALL, APP_MENU_COMMAND_IDS.DUPLICATE, APP_MENU_COMMAND_IDS.GROUP, APP_MENU_COMMAND_IDS.UNGROUP,
+          APP_MENU_COMMAND_IDS.DELETE].some(command => command === id) && !canvasShortcutContext) continue;
+        matchedCommand = true;
+        const nativeClipboardKey = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey &&
+          ((id === APP_MENU_COMMAND_IDS.COPY && key === "c") || (id === APP_MENU_COMMAND_IDS.CUT && key === "x") || (id === APP_MENU_COMMAND_IDS.PASTE && key === "v"));
+        if (nativeClipboardKey && ((canvasShortcutContext && platform.clipboard?.nativeText !== true) || Boolean(window.getSelection()?.toString().trim()))) return;
+        const handled = isCanvasCommandId(id)
+          ? getDockLayoutHandle()?.runCanvasCommand(id, "shortcut")
+          : runtime.runCommand(id, "shortcut");
+        if (handled) { e.preventDefault(); return; }
       }
-
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-        const shortcutMode = toolModeFromShortcut(key);
-        if (shortcutMode) {
-          dispatch({ type: "SET_TOOL_MODE", mode: shortcutMode });
-          e.preventDefault();
-          return;
-        }
-      }
-
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === "z") {
-        runtime.runCommand(APP_MENU_COMMAND_IDS.UNDO, "shortcut");
-        e.preventDefault();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && ((e.shiftKey && key === "z") || (!e.shiftKey && key === "y"))) {
-        runtime.runCommand(APP_MENU_COMMAND_IDS.REDO, "shortcut");
-        e.preventDefault();
-      }
+      if (inCodeMirror || editableShortcutTarget) return;
+      if (matchedCommand) e.preventDefault();
+      if (canvasShortcutContext && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ["c", "x", "v"].includes(key)) e.preventDefault();
     }
 
     window.addEventListener("keydown", onKeyDown);
@@ -1872,7 +1655,6 @@ export function App() {
   const loadExampleIntoEditor = (example: TikzOpenExample) => {
     dispatch({ type: "NEW_DOCUMENT", source: example.source, title: example.title });
     setShowOpenExampleModal(false);
-    setPendingAutoFit(true);
   };
 
   const loadArxivCandidateIntoEditor = (candidate: ArxivTikzCandidate) => {
@@ -1891,7 +1673,6 @@ export function App() {
       }
     });
     setShowOpenFromArxivModal(false);
-    setPendingAutoFit(true);
   };
 
   async function handleUnsavedDecision(
@@ -1998,7 +1779,6 @@ export function App() {
   }
 
   function onAppDragLeave(e: React.DragEvent<HTMLDivElement>) {
-    // Only clear when leaving the app root entirely
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
       return;
     }
@@ -2030,13 +1810,14 @@ export function App() {
       onDragLeave={onAppDragLeave}
       onDrop={(e) => { void onAppDrop(e); }}
     >
-      {platform.menu?.usesNativeMenuBar ? null : (
+      {platform.id === "zettlr-embed" || platform.menu?.usesNativeMenuBar ? null : (
         <AppMenuBar
           definition={menuDefinition}
           bindings={commandRuntime.bindings}
         />
       )}
       <Toolbar
+        onInsertEquation={handleOpenInsertEquationCommand}
         updateChip={
           availableUpdate && !showUpdateModal && !updateDismissedForSession
             ? {
@@ -2049,22 +1830,23 @@ export function App() {
             : null
         }
       />
-      <TabStrip
+      {platform.id === "zettlr-embed" ? null : <TabStrip
         onRequestCloseDocument={(documentId) => {
           requestCloseIntent({ kind: "close-document", documentId });
         }}
-      />
+      />}
       <div className={css.body}>
         <DockLayout
           repeatPreviewModel={repeatPreviewModel}
+          onOpenRepeat={handleOpenRepeatCommand}
           onSubmitPrompt={handleAssistantPrompt}
           onInterruptTurn={handleInterruptAssistantTurn}
           onNewChat={handleAssistantNewChat}
         />
       </div>
-      <StatusBar />
+      {platform.id === "zettlr-embed" ? null : <StatusBar />}
       <Suspense fallback={null}>
-        <DevPanel />
+        {platform.id === "zettlr-embed" ? null : <DevPanel />}
       </Suspense>
       {showOpenExampleModal ? (
         <Suspense fallback={null}>
@@ -2095,11 +1877,6 @@ export function App() {
             showOpenInNewTab={!platform.id.startsWith("desktop")}
             showLogToggle={platform.id.startsWith("desktop")}
           />
-        </Suspense>
-      ) : null}
-      {showSettingsModal ? (
-        <Suspense fallback={null}>
-          <SettingsModal onClose={() => { setShowSettingsModal(false); }} />
         </Suspense>
       ) : null}
       {equationModalState ? (
@@ -2150,12 +1927,11 @@ export function App() {
           <RepeatModal
             columns={repeatModalState.columns}
             rows={repeatModalState.rows}
-            horizontalStepCm={repeatModalState.horizontalStepPt / PT_PER_CM}
-            verticalStepCm={repeatModalState.verticalStepPt / PT_PER_CM}
-            horizontalGapCm={(repeatModalState.horizontalStepPt - repeatModalState.selectionWidthPt) / PT_PER_CM}
-            verticalGapCm={(repeatModalState.verticalStepPt - repeatModalState.selectionHeightPt) / PT_PER_CM}
-            selectionWidthCm={repeatModalState.selectionWidthPt / PT_PER_CM}
-            selectionHeightCm={repeatModalState.selectionHeightPt / PT_PER_CM}
+            horizontalStepPt={repeatModalState.horizontalStepPt}
+            verticalStepPt={repeatModalState.verticalStepPt}
+            selectionWidthPt={repeatModalState.selectionWidthPt}
+            selectionHeightPt={repeatModalState.selectionHeightPt}
+            scale={axisLatticeScale(resolveFigureCoordinateFrame(source, { activeFigureId }))}
             onColumnsChange={(columns) => {
               setRepeatModalState((current) => current == null ? current : {
                 ...current,
@@ -2168,17 +1944,11 @@ export function App() {
                 rows: clampRepeatCount(rows)
               });
             }}
-            onHorizontalStepChange={(horizontalStepCm) => {
-              setRepeatModalState((current) => current == null ? current : {
-                ...current,
-                horizontalStepPt: numericInputToPt(horizontalStepCm)
-              });
+            onHorizontalStepChange={(horizontalStepPt) => {
+              setRepeatModalState((current) => current == null ? current : { ...current, horizontalStepPt });
             }}
-            onVerticalStepChange={(verticalStepCm) => {
-              setRepeatModalState((current) => current == null ? current : {
-                ...current,
-                verticalStepPt: numericInputToPt(verticalStepCm)
-              });
+            onVerticalStepChange={(verticalStepPt) => {
+              setRepeatModalState((current) => current == null ? current : { ...current, verticalStepPt });
             }}
             onClose={() => {
               setRepeatModalState(null);
@@ -2343,13 +2113,6 @@ function clampRepeatCount(value: number): number {
     return 1;
   }
   return Math.max(1, Math.floor(value));
-}
-
-function numericInputToPt(valueCm: number): number {
-  if (!Number.isFinite(valueCm)) {
-    return 0;
-  }
-  return valueCm * PT_PER_CM;
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {

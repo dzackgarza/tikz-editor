@@ -7,7 +7,7 @@ import type { EditParseOptions } from "./parse-options.js";
 import type { StyleLevel } from "./actions.js";
 import type { SemanticPropertyId } from "./property-registry.js";
 import { resolvePropertyTarget, type PropertyTargetResolution } from "./property-target.js";
-import { formatNumber } from "./format.js";
+import { formatNumber, PT_PER_CM } from "./format.js";
 import { normalizeOptionKey } from "./option-key.js";
 import { uniqueStrings } from "./statement-find.js";
 import {
@@ -351,6 +351,16 @@ export function buildFillModeSetPropertyMutations(
   const nextShading = selectCuratedShadingPreset(context.shading);
   const nextPattern = selectCuratedPatternPreset(context.pattern);
 
+  if (value === "none") {
+    return [
+      {
+        key: "fill",
+        value: "none",
+        clearKeys: uniqueStrings([...FILL_PATTERN_CLEAR_KEYS, ...FILL_SHADING_CLEAR_KEYS])
+      }
+    ];
+  }
+
   if (value === "solid") {
     return [
       {
@@ -361,7 +371,7 @@ export function buildFillModeSetPropertyMutations(
     ];
   }
 
-  if (value === "gradient") {
+  if (value === "linear-gradient" || value === "radial-gradient") {
     const clearKeys = uniqueStrings(FILL_PATTERN_CLEAR_KEYS);
     return [
       {
@@ -371,7 +381,7 @@ export function buildFillModeSetPropertyMutations(
       },
       {
         key: "shading",
-        value: nextShading,
+        value: value === "radial-gradient" ? "radial" : "axis",
         clearKeys
       }
     ];
@@ -1199,7 +1209,7 @@ function buildTransformMutation(
   const isDefault = Math.abs(normalizedValue - defaultValue) <= 1e-6;
   return {
     key,
-    value: isDefault ? "" : formatInspectorLength(normalizedValue) + (key === "xshift" || key === "yshift" ? "pt" : ""),
+    value: isDefault ? "" : key === "xshift" || key === "yshift" ? formatShiftCm(normalizedValue) : formatInspectorLength(normalizedValue),
     clearKeys: uniqueStrings(isDefault ? [key, ...clearKeys] : clearKeys)
   };
 }
@@ -1224,6 +1234,10 @@ function buildRotateTransformMutation(
     DEFAULT_TRANSFORM_INSPECTOR_VALUES.rotate,
     ROTATE_CLEAR_KEYS
   );
+}
+
+function formatShiftCm(valuePt: number): string {
+  return `${Number((valuePt / PT_PER_CM).toFixed(4))}cm`;
 }
 
 function formatInspectorLength(value: number): string {

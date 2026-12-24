@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import { layerScopes } from "../../layers";
+import { originalStrokes } from "../../original-ink";
 import { svgBounds, svgPoint, worldBounds, worldPoint, worldVector, pt } from "tikz-editor/coords/index";
 import type { NodeItem, PathItem, PathStatement, Statement } from "tikz-editor/ast/types";
 import type { ResizeRole } from "tikz-editor/edit/actions";
@@ -32,7 +34,9 @@ import type {
   AdornmentHighlightBox,
   CanvasSnapshot,
   DragState,
+  FrameMode,
   HandleDisplay,
+  ShearRole,
   ScopeHitBounds,
   SelectionBounds,
   SelectionBoxDisplay,
@@ -54,11 +58,11 @@ import {
 export type UseCanvasSelectionDerivedStateArgs = {
   snapshot: Pick<CanvasSnapshot, "source" | "editHandles" | "scene" | "parseResult" | "semanticResult">;
   selectedElementIds: ReadonlySet<string>;
-  collapsedDensePathSourceIds: ReadonlySet<string>;
   svgResult: CanvasSnapshot["svg"];
   canvasTransform: CanvasTransform;
   marqueeDraft: Extract<DragState, { kind: "marquee" }> | null;
   toolMode: ToolMode;
+  frameMode: FrameMode;
   viewportSize: { width: number; height: number };
   ROTATE_HANDLE_OFFSET_PX: number;
 };
@@ -69,11 +73,11 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
   const {
     snapshot,
     selectedElementIds,
-    collapsedDensePathSourceIds,
     svgResult,
     canvasTransform,
     marqueeDraft,
     toolMode,
+    frameMode,
     viewportSize,
     ROTATE_HANDLE_OFFSET_PX
   } = args;
@@ -244,7 +248,7 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
   const scopeOverlay = useMemo(
     () =>
       augmentScopeOverlayWithMatrices(
-        buildScopeOverlayIndex(snapshot.parseResult?.figure.body, sourceBoundsSvg),
+        buildScopeOverlayIndex(snapshot.parseResult?.figure.body, sourceBoundsSvg, selectionTransparentScopeIds(snapshot.parseResult?.figure.body, snapshot.source)),
         snapshot.scene?.elements,
         sourceBoundsSvg
       ),
@@ -627,49 +631,22 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
   const curveControlLines = useMemo(
     () =>
       snapshot.scene
-        ? deriveCurveControlLines(snapshot.scene.elements, selectedElementIds, snapshot.editHandles).filter(
-            (line) => !collapsedDensePathSourceIds.has(line.sourceId)
-          )
+        ? deriveCurveControlLines(snapshot.scene.elements, selectedElementIds, snapshot.editHandles)
         : [],
-    [collapsedDensePathSourceIds, selectedElementIds, snapshot.editHandles, snapshot.scene]
+    [selectedElementIds, snapshot.editHandles, snapshot.scene]
   );
 
   const marqueeBounds = useMemo(() => {
     if (!svgResult || !marqueeDraft) return null;
-    return boundsFromPoints(
-      worldToSvgPoint(marqueeDraft.startWorld, svgResult.viewBox),
-      worldToSvgPoint(marqueeDraft.currentWorld, svgResult.viewBox)
+    const points = marqueeDraft.shape === "freehand" ? marqueeDraft.points : [marqueeDraft.startWorld, marqueeDraft.currentWorld];
+    const svgPoints = points.map((point) => worldToSvgPoint(point, svgResult.viewBox));
+    return svgBounds(
+      pt(Math.min(...svgPoints.map((point) => point.x))),
+      pt(Math.min(...svgPoints.map((point) => point.y))),
+      pt(Math.max(...svgPoints.map((point) => point.x))),
+      pt(Math.max(...svgPoints.map((point) => point.y)))
     );
   }, [marqueeDraft, svgResult]);
-
-  const collapsedDensePathEndpointsBySource = useMemo(() => {
-    const endpointsBySource = new Map<string, { start: WorldPoint; end: WorldPoint }>();
-    if (!snapshot.scene || collapsedDensePathSourceIds.size === 0) {
-      return endpointsBySource;
-    }
-    for (const element of snapshot.scene.elements) {
-      if (element.kind !== "Path" || !collapsedDensePathSourceIds.has(element.sourceRef.sourceId)) {
-        continue;
-      }
-      let start: WorldPoint | null = null;
-      let end: WorldPoint | null = null;
-      for (const command of element.commands) {
-        if (command.kind === "M") {
-          start ??= command.to;
-          end = command.to;
-          continue;
-        }
-        if (command.kind === "L" || command.kind === "C" || command.kind === "A") {
-          start ??= command.to;
-          end = command.to;
-        }
-      }
-      if (start && end) {
-        endpointsBySource.set(element.sourceRef.sourceId, { start, end });
-      }
-    }
-    return endpointsBySource;
-  }, [collapsedDensePathSourceIds, snapshot.scene]);
 
   const handleDisplays = useMemo<HandleDisplay[]>(() => {
     if (!svgResult) return [];
@@ -696,30 +673,6 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
         continue;
       }
 
-      if (collapsedDensePathSourceIds.has(handle.sourceRef.sourceId)) {
-        if (handle.kind !== "path-point") {
-          continue;
-        }
-        const endpoints = collapsedDensePathEndpointsBySource.get(handle.sourceRef.sourceId);
-        if (!endpoints) {
-          continue;
-        }
-        const matchesStart = distanceSquared(handle.world, endpoints.start) <= 1e-6;
-        const matchesEnd = distanceSquared(handle.world, endpoints.end) <= 1e-6;
-        if (!matchesStart && !matchesEnd) {
-          continue;
-        }
-        const point = worldToSvgPoint(handle.world, svgResult.viewBox);
-        displays.push({
-          key: `dense-endpoint:${handle.sourceRef.sourceId}:${handle.id}`,
-          point,
-          cursor: draggableSourceIds.has(handle.sourceRef.sourceId) ? "move" : "not-allowed",
-          kind: "move-element",
-          elementId: handle.sourceRef.sourceId
-        });
-        continue;
-      }
-
       if (handle.kind === "path-point" && treeChildSourceIds.has(handle.sourceRef.sourceId)) {
         continue;
       }
@@ -739,7 +692,73 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
       });
     }
 
-    for (const sourceId of resizeHandleSourceIds) {
+    const groupScale = toolMode === "select" && selectedElementIds.size >= 2;
+    if (groupScale && snapshot.scene) {
+      const boundsBySource = collectSourceWorldBounds(snapshot.scene.elements);
+      const selected = [...selectedElementIds].flatMap((id) => { const bounds = boundsBySource.get(id); return bounds ? [bounds] : []; });
+      if (selected.length >= 2) {
+        const minX = Math.min(...selected.map((bounds) => bounds.minX)), maxX = Math.max(...selected.map((bounds) => bounds.maxX));
+        const minY = Math.min(...selected.map((bounds) => bounds.minY)), maxY = Math.max(...selected.map((bounds) => bounds.maxY));
+        const corners: Array<{ role: ResizeRole; x: number; y: number; px: number; py: number; cursor: string }> = [
+          { role: "top-left", x: minX, y: maxY, px: maxX, py: minY, cursor: "nwse-resize" },
+          { role: "top-right", x: maxX, y: maxY, px: minX, py: minY, cursor: "nesw-resize" },
+          { role: "bottom-left", x: minX, y: minY, px: maxX, py: maxY, cursor: "nesw-resize" },
+          { role: "bottom-right", x: maxX, y: minY, px: minX, py: maxY, cursor: "nwse-resize" }
+        ];
+        const anchorSvg = worldToSvgPoint(worldPoint(pt((minX + maxX) / 2), pt(maxY)), svgResult.viewBox);
+        displays.push({
+          key: "group-rotate",
+          point: svgPoint(pt(anchorSvg.x), pt(anchorSvg.y - ROTATE_HANDLE_OFFSET_PX / canvasTransform.scale)),
+          anchor: anchorSvg,
+          cursor: "grab",
+          kind: "group-rotate",
+          centerWorld: worldPoint(pt((minX + maxX) / 2), pt((minY + maxY) / 2))
+        });
+        for (const corner of corners) {
+          const cornerWorld = worldPoint(pt(corner.x), pt(corner.y));
+          displays.push({
+            key: `group-scale:${corner.role}`,
+            point: worldToSvgPoint(cornerWorld, svgResult.viewBox),
+            cursor: corner.cursor,
+            kind: "group-scale",
+            role: corner.role,
+            cornerWorld,
+            pivotWorld: worldPoint(pt(corner.px), pt(corner.py))
+          });
+        }
+      }
+    }
+
+    const shearSourceId = toolMode === "select" && frameMode === "rotate-shear" && selectedElementIds.size === 1
+      ? (selectedElementIds.values().next().value ?? null)
+      : null;
+    if (shearSourceId && snapshot.scene) {
+      const bounds = collectSourceWorldBounds(snapshot.scene.elements).get(shearSourceId);
+      if (bounds) {
+        const midX = (bounds.minX + bounds.maxX) / 2, midY = (bounds.minY + bounds.maxY) / 2;
+        const edges: Array<{ role: ShearRole; x: number; y: number; px: number; py: number; cursor: string }> = [
+          { role: "right", x: bounds.maxX, y: midY, px: bounds.minX, py: midY, cursor: "ns-resize" },
+          { role: "left", x: bounds.minX, y: midY, px: bounds.maxX, py: midY, cursor: "ns-resize" },
+          { role: "top", x: midX, y: bounds.maxY, px: midX, py: bounds.minY, cursor: "ew-resize" },
+          { role: "bottom", x: midX, y: bounds.minY, px: midX, py: bounds.maxY, cursor: "ew-resize" }
+        ];
+        for (const edge of edges) {
+          const edgeWorld = worldPoint(pt(edge.x), pt(edge.y));
+          displays.push({
+            key: `shear:${shearSourceId}:${edge.role}`,
+            point: worldToSvgPoint(edgeWorld, svgResult.viewBox),
+            cursor: edge.cursor,
+            kind: "shear",
+            role: edge.role,
+            elementId: shearSourceId,
+            edgeWorld,
+            pivotWorld: worldPoint(pt(edge.px), pt(edge.py))
+          });
+        }
+      }
+    }
+
+    for (const sourceId of groupScale ? [] : [...resizeHandleSourceIds].filter((id) => id !== shearSourceId)) {
       const resizeFrame = resizeFramesBySource.get(sourceId) ?? null;
       if (resizeFrame) {
         const resizeDisabled =
@@ -827,13 +846,12 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
     }
 
     return displays;
-  }, [ROTATE_HANDLE_OFFSET_PX, canvasTransform.scale, collapsedDensePathEndpointsBySource, collapsedDensePathSourceIds, dragCapability.draggableHandleIds, draggableSourceIds, fitNodeSourceIds, matrixCellSourceIds, matrixSourceIds, resizablePathShapeSourceIds, resizeFrameSourceIds, resizeFramesBySource, scopeResizeSourceIds, selectedElementIds, selectedHandles, selectionBoundsBySource, snapshot.editHandles, snapshot.parseResult, snapshot.scene, snapshot.source, svgResult, toolMode, treeChildSourceIds]);
+  }, [ROTATE_HANDLE_OFFSET_PX, frameMode, canvasTransform.scale, dragCapability.draggableHandleIds, draggableSourceIds, fitNodeSourceIds, matrixCellSourceIds, matrixSourceIds, resizablePathShapeSourceIds, resizeFrameSourceIds, resizeFramesBySource, scopeResizeSourceIds, selectedElementIds, selectedHandles, selectionBoundsBySource, snapshot.editHandles, snapshot.parseResult, snapshot.scene, snapshot.source, svgResult, toolMode, treeChildSourceIds]);
 
   const hitRegions = useMemo(() => {
     if (!snapshot.scene || !svgResult) return [];
     const matrixEdgeRegions = buildMatrixEdgeHitRegions(snapshot.scene.elements, sourceBoundsSvg, canvasTransform.scale);
     const regions = buildHitRegions(snapshot.scene.elements, svgResult.viewBox, canvasTransform.scale, selectedScopeHitBounds);
-    // Matrix edge selectors must stay behind regular hit regions so nearby elements keep precedence.
     return [...matrixEdgeRegions, ...regions];
   }, [canvasTransform.scale, selectedScopeHitBounds, snapshot.scene, sourceBoundsSvg, svgResult]);
 
@@ -1415,4 +1433,18 @@ function buildMatrixEdgeHitRegions(
   }
 
   return regions;
+}
+
+function selectionTransparentScopeIds(statements: readonly Statement[] | undefined, source: string): ReadonlySet<string> {
+  const envelopes = originalStrokes(source);
+  const ids = new Set<string>(layerScopes(statements).map((scope) => scope.id));
+  const visit = (items: readonly Statement[]) => {
+    for (const statement of items) {
+      if (statement.kind !== "Scope") continue;
+      if (envelopes.some((entry) => statement.span.from >= entry.from && statement.span.to <= entry.to)) ids.add(statement.id);
+      visit(statement.body);
+    }
+  };
+  visit(statements ?? []);
+  return ids;
 }

@@ -5,6 +5,7 @@ import { getInspectorDescriptor, TIKZPICTURE_GLOBAL_TARGET_ID } from "../package
 import { resolveFigureBoundsState } from "../packages/core/src/edit/figure-bounds.js";
 import { buildTransformSetPropertyMutations, resolveTransformInspectorMutationContext, resolveTransformInspectorValues } from "../packages/core/src/edit/property-write-builders.js";
 import { resolvePropertyTarget } from "../packages/core/src/edit/property-target.js";
+import { PT_PER_CM } from "../packages/core/src/edit/format.js";
 
 describe("getInspectorDescriptor – transform and bounds", () => {
   it("replaces geometric transform fields with canonical TikZ transform controls", () => {
@@ -29,7 +30,7 @@ describe("getInspectorDescriptor – transform and bounds", () => {
     }
 
     const transformIds = transformSection.properties.map((property) => property.id);
-    expect(transformIds).toEqual(["xshift", "yshift", "xscale", "yscale", "rotate"]);
+    expect(transformIds).toEqual(["xshift", "yshift", "xscale", "yscale", "rotate", "xslant", "yslant"]);
     expect(transformIds).not.toContain("x");
     expect(transformIds).not.toContain("y");
     expect(transformIds).not.toContain("width");
@@ -69,8 +70,8 @@ describe("getInspectorDescriptor – transform and bounds", () => {
 
     expect(values.get("xscale")).toBeCloseTo(2, 6);
     expect(values.get("yscale")).toBeCloseTo(2, 6);
-    expect(values.get("xshift")).toBeCloseTo(2, 6);
-    expect(values.get("yshift")).toBeCloseTo(3, 6);
+    expect(values.get("xshift")).toBeCloseTo(2 / PT_PER_CM, 6);
+    expect(values.get("yshift")).toBeCloseTo(3 / PT_PER_CM, 6);
     expect(values.get("rotate")).toBeCloseTo(15, 6);
     expect(defaultValues.get("xshift")).toBe(0);
     expect(defaultValues.get("yshift")).toBe(0);
@@ -398,8 +399,8 @@ describe("getInspectorDescriptor – transform and bounds", () => {
       updated = result.newSource;
     }
 
-    expect(updated).toContain("xshift=5pt");
-    expect(updated).toContain("yshift=3pt");
+    expect(updated).toContain("xshift=0.1757cm");
+    expect(updated).toContain("yshift=0.1054cm");
     expect(updated).not.toMatch(/\bshift\s*=/);
   });
 
@@ -441,9 +442,9 @@ describe("getInspectorDescriptor – transform and bounds", () => {
       updated = result.newSource;
     }
 
-    expect(updated).toContain("\\begin{scope}[xshift=0.8pt]");
+    expect(updated).toContain("\\begin{scope}[xshift=0.0281cm]");
     expect(updated).not.toContain("yshift=0pt");
-    expect(updated).not.toContain("\\begin{scope[xshift=0.8pt]}");
+    expect(updated).not.toContain("\\begin{scope[xshift=0.0281cm]}");
   });
 
   it("clears default xscale while preserving a non-default yscale companion", () => {

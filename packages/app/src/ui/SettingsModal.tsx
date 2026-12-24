@@ -1,34 +1,30 @@
+import { KeyboardShortcutsSettings } from "./KeyboardShortcutsSettings";
 import { useState } from "react";
 import { useSettingsStore } from "../settings/useSettingsStore";
-import { EDITOR_FONT_SIZE_OPTIONS, type ColorPickerAccuracy, type ColorScheme, type GridSize, type MathJaxFont } from "../settings/types";
+import { DEFAULT_SETTINGS, activePalette, type ColorScheme, type GridSize, type ToolbarDock } from "../settings/types";
 import { Modal } from "./Modal";
+import { ColorPicker, cssColorForToken } from "./ColorPicker";
 import css from "./SettingsModal.module.css";
 
-type CategoryId = "general" | "editor" | "canvas";
-
-const MATHJAX_FONTS: { value: MathJaxFont; label: string }[] = [
-  { value: "mathjax-newcm",   label: "New Computer Modern (default)" },
-  { value: "mathjax-asana",   label: "Asana Math" },
-  { value: "mathjax-bonum",   label: "Gyre Bonum" },
-  { value: "mathjax-dejavu",  label: "DejaVu" },
-  { value: "mathjax-fira",    label: "Fira / Fira Math" },
-  { value: "mathjax-modern",  label: "Latin Modern" },
-  { value: "mathjax-pagella", label: "Gyre Pagella" },
-  { value: "mathjax-schola",  label: "Gyre Schola" },
-  { value: "mathjax-stix2",   label: "STIX2" },
-  { value: "mathjax-termes",  label: "Gyre Termes" },
-  { value: "mathjax-tex",     label: "TeX (classic MathJax v3)" },
-];
+type CategoryId = "appearance" | "canvas" | "colors" | "keybindings";
 
 const CATEGORIES: { id: CategoryId; label: string }[] = [
-  { id: "general", label: "General" },
-  { id: "editor", label: "Code Editor" },
-  { id: "canvas", label: "Canvas" }
+  { id: "appearance", label: "Appearance" },
+  { id: "canvas", label: "Canvas" },
+  { id: "colors", label: "Colors" },
+  { id: "keybindings", label: "Keyboard shortcuts" }
 ];
 
-let rememberedCategory: CategoryId = "general";
-const MIN_FORMATTER_MAX_LINE_LENGTH = 40;
-const MAX_FORMATTER_MAX_LINE_LENGTH = 240;
+let rememberedCategory: CategoryId = "appearance";
+
+function Reset({ label, changed, onReset }: { label: string; changed: boolean; onReset: () => void }) {
+  return changed
+    ? <button type="button" className={css.resetButton} aria-label={`Reset ${label}`} title={`Reset ${label}`} onClick={onReset}>Reset</button>
+    : null;
+}
+
+const systemScheme = (): Exclude<ColorScheme, "system"> =>
+  window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 
 type SettingsModalProps = {
   onClose: () => void;
@@ -36,7 +32,8 @@ type SettingsModalProps = {
 
 export function SettingsModal({ onClose }: SettingsModalProps) {
   const [activeCategory, setActiveCategory] = useState<CategoryId>(rememberedCategory);
-  const [formatterMaxLineLengthInput, setFormatterMaxLineLengthInput] = useState<string | null>(null);
+  const [selectedPaletteIndex, setSelectedPaletteIndex] = useState<number | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   const selectCategory = (id: CategoryId) => {
     rememberedCategory = id;
@@ -46,34 +43,22 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
   const updateGeneralSettings = useSettingsStore((s) => s.updateGeneralSettings);
   const updateEditorSettings = useSettingsStore((s) => s.updateEditorSettings);
   const updateCanvasSettings = useSettingsStore((s) => s.updateCanvasSettings);
-  const updateColorPickerSettings = useSettingsStore((s) => s.updateColorPickerSettings);
-  const updateRenderingSettings = useSettingsStore((s) => s.updateRenderingSettings);
-  const resetGeneralSettings = useSettingsStore((s) => s.resetGeneralSettings);
-  const resetEditorSettings = useSettingsStore((s) => s.resetEditorSettings);
-  const resetCanvasSettings = useSettingsStore((s) => s.resetCanvasSettings);
-  const formatterMaxLineLengthValue = formatterMaxLineLengthInput ?? String(settings.editor.formatterMaxLineLength);
+  const setActivePalette = useSettingsStore((s) => s.setActivePalette);
+  const createColorCollection = useSettingsStore((s) => s.createColorCollection);
+  const renameColorCollection = useSettingsStore((s) => s.renameColorCollection);
+  const selectColorCollection = useSettingsStore((s) => s.selectColorCollection);
+  const deleteColorCollection = useSettingsStore((s) => s.deleteColorCollection);
+  const palette = activePalette(settings.colorPicker);
+  const activeCollection = settings.colorPicker.collections.find((entry) => entry.id === settings.colorPicker.activeCollectionId)!;
+  const updateToolbarSettings = useSettingsStore((s) => s.updateToolbarSettings);
+  const defaultPalette = activePalette(DEFAULT_SETTINGS.colorPicker);
+  const canvasReset = <Key extends keyof typeof settings.canvas>(key: Key, label: string) =>
+    <Reset label={label} changed={settings.canvas[key] !== DEFAULT_SETTINGS.canvas[key]}
+      onReset={() => { updateCanvasSettings({ [key]: DEFAULT_SETTINGS.canvas[key] }); }} />;
+  const colorScheme = settings.general.colorScheme;
 
-  const commitFormatterMaxLineLength = () => {
-    const parsed = Number(formatterMaxLineLengthValue);
-    const clamped = Number.isFinite(parsed)
-      ? Math.max(MIN_FORMATTER_MAX_LINE_LENGTH, Math.min(MAX_FORMATTER_MAX_LINE_LENGTH, Math.round(parsed)))
-      : settings.editor.formatterMaxLineLength;
-
-    updateEditorSettings({ formatterMaxLineLength: clamped });
-    setFormatterMaxLineLengthInput(null);
-  };
-
-  const resetActiveCategoryToDefaults = () => {
-    if (activeCategory === "general") {
-      resetGeneralSettings();
-      return;
-    }
-    if (activeCategory === "editor") {
-      resetEditorSettings();
-      setFormatterMaxLineLengthInput(null);
-      return;
-    }
-    resetCanvasSettings();
+  const updatePaletteColor = (index: number, color: string) => {
+    setActivePalette(palette.map((entry, entryIndex) => entryIndex === index ? color : entry));
   };
 
   return (
@@ -109,208 +94,69 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
           </nav>
 
           <div className={css.content}>
-            {activeCategory === "general" && (
-              <div className={css.panel}>
-                <div className={css.panelTitle}>General</div>
-                <div className={css.settingsGroup}>
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-ui-font-size">
-                      UI Font Size
-                      <span className={css.settingDesc}>Adjusts app chrome text size.</span>
-                    </label>
-                    <select
-                      id="setting-ui-font-size"
-                      className={css.select}
-                      value={settings.general.uiFontSizePx}
-                      onChange={(e) => { updateGeneralSettings({ uiFontSizePx: Number(e.target.value) }); }}
-                    >
-                      {[10, 11, 12, 13, 14].map((size) => (
-                        <option key={size} value={size}>{size}px</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-color-scheme">
-                      Color Scheme
-                      <span className={css.settingDesc}>Controls light/dark mode for the app UI.</span>
-                    </label>
-                    <select
-                      id="setting-color-scheme"
-                      className={css.select}
-                      value={settings.general.colorScheme}
-                      onChange={(e) => { updateGeneralSettings({ colorScheme: e.target.value as ColorScheme }); }}
-                    >
-                      <option value="system">System (default)</option>
-                      <option value="light">Light</option>
-                      <option value="dark">Dark</option>
-                    </select>
-                  </div>
-
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-canvas-invert">
-                      Invert Canvas in Dark Mode
-                      <span className={css.settingDesc}>
-                        Applies brightness inversion to the diagram in dark mode, keeping hue intact.
-                      </span>
-                    </label>
-                    <input
-                      id="setting-canvas-invert"
-                      type="checkbox"
-                      className={css.checkbox}
-                      checked={settings.general.canvasInvert}
-                      onChange={(e) => { updateGeneralSettings({ canvasInvert: e.target.checked }); }}
-                    />
-                  </div>
-
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-color-picker-accuracy">
-                      Color Picker Precision
-                      <span className={css.settingDesc}>
-                        Approximate uses faster integer mixes. Exact enables higher-precision white-tail mixes.
-                      </span>
-                    </label>
-                    <select
-                      id="setting-color-picker-accuracy"
-                      className={css.select}
-                      value={settings.colorPicker.accuracy}
-                      onChange={(e) => { updateColorPickerSettings({ accuracy: e.target.value as ColorPickerAccuracy }); }}
-                    >
-                      <option value="approximate">Approximate (default)</option>
-                      <option value="exact">Exact</option>
-                    </select>
-                  </div>
+            {activeCategory === "appearance" && <div className={css.panel}>
+              <div className={css.panelTitle}>Appearance</div>
+              <div className={css.settingsGroup}>
+                <div className={css.settingRow}>
+                  <label className={css.settingLabel} htmlFor="setting-match-system">Match System Appearance</label>
+                  <input id="setting-match-system" className={css.checkbox} type="checkbox" checked={colorScheme === "system"}
+                    onChange={(event) => { updateGeneralSettings({ colorScheme: event.currentTarget.checked ? "system" : systemScheme() }); }} />
                 </div>
-                <div className={css.resetRow}>
-                  <button
-                    type="button"
-                    className={css.resetButton}
-                    data-testid="settings-reset-general"
-                    onClick={resetActiveCategoryToDefaults}
-                  >
-                    Reset to Defaults
-                  </button>
+                <div className={css.settingRow} role="radiogroup" aria-label="Appearance">
+                  {(["light", "dark"] as const).map((scheme) => <label key={scheme} className={css.settingLabel}>
+                    <input type="radio" name="setting-appearance" value={scheme} disabled={colorScheme === "system"}
+                      checked={(colorScheme === "system" ? systemScheme() : colorScheme) === scheme}
+                      onChange={() => { updateGeneralSettings({ colorScheme: scheme }); }} />
+                    {scheme === "light" ? "Light" : "Dark"}
+                  </label>)}
                 </div>
               </div>
-            )}
-
-            {activeCategory === "editor" && (
-              <div className={css.panel}>
-                <div className={css.panelTitle}>Code Editor</div>
-                <div className={css.settingsGroup}>
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-word-wrap">
-                      Word Wrap
-                      <span className={css.settingDesc}>Wrap long lines in the source editor.</span>
-                    </label>
-                    <input
-                      id="setting-word-wrap"
-                      type="checkbox"
-                      className={css.checkbox}
-                      checked={settings.editor.wordWrap}
-                      onChange={(e) => { updateEditorSettings({ wordWrap: e.target.checked }); }}
-                    />
-                  </div>
-
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-line-numbers">
-                      Line Numbers
-                      <span className={css.settingDesc}>Show line numbers in the source editor.</span>
-                    </label>
-                    <input
-                      id="setting-line-numbers"
-                      type="checkbox"
-                      className={css.checkbox}
-                      checked={settings.editor.lineNumbers}
-                      onChange={(e) => { updateEditorSettings({ lineNumbers: e.target.checked }); }}
-                    />
-                  </div>
-
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-font-size">
-                      Font Size
-                      <span className={css.settingDesc}>Source editor font size.</span>
-                    </label>
-                    <select
-                      id="setting-font-size"
-                      className={css.select}
-                      value={settings.editor.fontSize}
-                      onChange={(e) => { updateEditorSettings({ fontSize: Number(e.target.value) }); }}
-                    >
-                      {EDITOR_FONT_SIZE_OPTIONS.map((size) => (
-                        <option key={size} value={size}>{size}px</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-indent-size">
-                      Indent Size
-                      <span className={css.settingDesc}>Spaces inserted by Tab and formatting.</span>
-                    </label>
-                    <select
-                      id="setting-indent-size"
-                      className={css.select}
-                      value={settings.editor.indentSize}
-                      onChange={(e) => { updateEditorSettings({ indentSize: Number(e.target.value) as 2 | 4 }); }}
-                    >
-                      <option value={2}>2 spaces</option>
-                      <option value={4}>4 spaces</option>
-                    </select>
-                  </div>
+              <div className={css.resetRow}>
+                <Reset label="Appearance" changed={colorScheme !== DEFAULT_SETTINGS.general.colorScheme}
+                  onReset={() => { updateGeneralSettings({ colorScheme: DEFAULT_SETTINGS.general.colorScheme }); }} />
+              </div>
+            </div>}
+            {activeCategory === "keybindings" && <KeyboardShortcutsSettings />}
+            {activeCategory === "colors" && <div className={css.panel}>
+              <div className={css.panelTitle}>Color Settings</div>
+              <div className={css.settingsGroup}>
+                <div className={css.settingRow}>
+                  <label className={css.settingLabel} htmlFor="color-collection">Collection</label>
+                  <select id="color-collection" className={css.select} value={activeCollection.id}
+                    onChange={(event) => { setConfirmingDelete(false); setSelectedPaletteIndex(null); selectColorCollection(event.currentTarget.value); }}>
+                    {settings.colorPicker.collections.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                  </select>
                 </div>
-
-                <div className={css.panelTitle}>Formatter</div>
-                <div className={css.settingsGroup}>
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-formatter-reflow-long-options">
-                      Reflow Long Option Lists
-                      <span className={css.settingDesc}>Split long option lists into one entry per line while formatting.</span>
-                    </label>
-                    <input
-                      id="setting-formatter-reflow-long-options"
-                      type="checkbox"
-                      className={css.checkbox}
-                      checked={settings.editor.formatterReflowLongOptions}
-                      onChange={(e) => { updateEditorSettings({ formatterReflowLongOptions: e.target.checked }); }}
-                    />
-                  </div>
-
-                  <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-formatter-max-line-length">
-                      Max Line Length
-                      <span className={css.settingDesc}>Longer option lists are reflowed when this limit is exceeded.</span>
-                    </label>
-                    <input
-                      id="setting-formatter-max-line-length"
-                      type="number"
-                      className={css.numberInput}
-                      min={MIN_FORMATTER_MAX_LINE_LENGTH}
-                      max={MAX_FORMATTER_MAX_LINE_LENGTH}
-                      value={formatterMaxLineLengthValue}
-                      onChange={(e) => { setFormatterMaxLineLengthInput(e.target.value); }}
-                      onBlur={commitFormatterMaxLineLength}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          commitFormatterMaxLineLength();
-                        }
-                      }}
-                    />
-                  </div>
+                <div className={css.settingRow}>
+                  <label className={css.settingLabel} htmlFor="color-collection-name">Collection name</label>
+                  <input id="color-collection-name" value={activeCollection.name} onChange={(event) => renameColorCollection(activeCollection.id, event.currentTarget.value)} />
                 </div>
-                <div className={css.resetRow}>
-                  <button
-                    type="button"
-                    className={css.resetButton}
-                    data-testid="settings-reset-editor"
-                    onClick={resetActiveCategoryToDefaults}
-                  >
-                    Reset to Defaults
-                  </button>
+                <div className={css.settingRow}>
+                  <button type="button" onClick={() => { setConfirmingDelete(false); setSelectedPaletteIndex(null); createColorCollection(); }}>New collection</button>
+                  {confirmingDelete
+                    ? <><button type="button" onClick={() => { setConfirmingDelete(false); setSelectedPaletteIndex(null); deleteColorCollection(activeCollection.id); }}>Delete {activeCollection.name}</button>
+                      <button type="button" onClick={() => setConfirmingDelete(false)}>Keep collection</button></>
+                    : <button type="button" disabled={settings.colorPicker.collections.length === 1} onClick={() => setConfirmingDelete(true)}>Delete collection</button>}
                 </div>
               </div>
-            )}
-
+              <div className={css.settingsGroup}>
+                {palette.map((color, index) => <div className={css.settingRow} key={index}>
+                  <label className={css.settingLabel} htmlFor={`palette-${index}`}>Color {index + 1}</label>
+                  <button type="button" id={`palette-${index}`} className={css.palettePreview} aria-label={`Choose saved color ${index + 1}`}
+                    style={{ background: cssColorForToken(color) ?? "transparent" }} onClick={() => setSelectedPaletteIndex(index)} />
+                  <button type="button" onClick={() => { setSelectedPaletteIndex(null); setActivePalette(palette.filter((_, colorIndex) => colorIndex !== index)); }}>Remove</button>
+                </div>)}
+              </div>
+              {selectedPaletteIndex !== null && <ColorPicker
+                ariaLabel={`Palette color ${selectedPaletteIndex + 1}`} value={palette[selectedPaletteIndex]}
+                syntaxValue={palette[selectedPaletteIndex]} allowNone={false}
+                onChange={(color) => updatePaletteColor(selectedPaletteIndex, color)} />}
+              <button type="button" onClick={() => setActivePalette([...palette, "black"])}>Add color</button>
+              <div className={css.resetRow}>
+                <Reset label="Colors" changed={palette.length !== defaultPalette.length || palette.some((color, index) => color !== defaultPalette[index])}
+                  onReset={() => { setSelectedPaletteIndex(null); setActivePalette(defaultPalette); }} />
+              </div>
+            </div>}
             {activeCategory === "canvas" && (
               <div className={css.panel}>
                 <div className={css.panelTitle}>Canvas</div>
@@ -318,7 +164,6 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   <div className={css.settingRow}>
                     <label className={css.settingLabel} htmlFor="setting-grid-size">
                       Grid Size
-                      <span className={css.settingDesc}>Controls how fine or coarse the snap grid is.</span>
                     </label>
                     <select
                       id="setting-grid-size"
@@ -330,12 +175,24 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                       <option value="standard">Standard</option>
                       <option value="coarse">Coarse</option>
                     </select>
+                    {canvasReset("gridSize", "Grid Size")}
+                  </div>
+
+                  <div className={css.settingRow}>
+                    <label className={css.settingLabel} htmlFor="setting-grid-opacity">
+                      Grid Opacity
+                      <span className={css.settingValue}>{settings.canvas.gridOpacity}%</span>
+                    </label>
+                    <input id="setting-grid-opacity" className={css.range} type="range" aria-label="Grid Opacity"
+                      aria-valuetext={`${settings.canvas.gridOpacity}%`}
+                      min={0} max={100} step={1} value={settings.canvas.gridOpacity}
+                      onChange={(event) => { updateCanvasSettings({ gridOpacity: Number(event.currentTarget.value) }); }} />
+                    {canvasReset("gridOpacity", "Grid Opacity")}
                   </div>
 
                   <div className={css.settingRow}>
                     <label className={css.settingLabel} htmlFor="setting-handle-size">
                       Edit Handle Size
-                      <span className={css.settingDesc}>Controls the size of draggable edit handles.</span>
                     </label>
                     <select
                       id="setting-handle-size"
@@ -347,14 +204,33 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                       <option value={9}>Medium</option>
                       <option value={11}>Large</option>
                     </select>
+                    {canvasReset("handleSizePx", "Edit Handle Size")}
+                  </div>
+
+                  <div className={css.settingRow}>
+                    <label className={css.settingLabel} htmlFor="setting-point-hold">
+                      Hold to move a point
+                      <span className={css.settingValue}>{settings.canvas.pointMoveHoldMs} ms</span>
+                    </label>
+                    <input id="setting-point-hold" className={css.range} type="range" aria-label="Hold to move a point"
+                      aria-valuetext={`${settings.canvas.pointMoveHoldMs} ms`}
+                      min={200} max={1000} step={50} value={settings.canvas.pointMoveHoldMs}
+                      onChange={(event) => { updateCanvasSettings({ pointMoveHoldMs: Number(event.currentTarget.value) }); }} />
+                    {canvasReset("pointMoveHoldMs", "Hold to move a point")}
+                  </div>
+
+                  <div className={css.settingRow}>
+                    <label className={css.settingLabel} htmlFor="setting-auto-smooth">
+                      Smooth surviving points
+                    </label>
+                    <input id="setting-auto-smooth" type="checkbox" checked={settings.canvas.freehandAutoSmoothNodes}
+                      onChange={(event) => { updateCanvasSettings({ freehandAutoSmoothNodes: event.currentTarget.checked }); }} />
+                    {canvasReset("freehandAutoSmoothNodes", "Smooth surviving points")}
                   </div>
 
                   <div className={css.settingRow}>
                     <label className={css.settingLabel} htmlFor="setting-zoom-speed">
                       Zoom Speed
-                      <span className={css.settingDesc}>
-                        Slow ↔ Fast ({settings.canvas.zoomSpeed.toFixed(4)})
-                      </span>
                     </label>
                     <input
                       id="setting-zoom-speed"
@@ -370,47 +246,38 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     <datalist id="zoom-speed-ticks">
                       <option value={0.0045} />
                     </datalist>
+                    {canvasReset("zoomSpeed", "Zoom Speed")}
                   </div>
                 </div>
 
-                <div className={css.panelTitle}>Rendering</div>
                 <div className={css.settingsGroup}>
                   <div className={css.settingRow}>
-                    <label className={css.settingLabel} htmlFor="setting-mathjax-font">
-                      Math Font
-                      <span className={css.settingDesc}>Font used to render math in text nodes.</span>
+                    <label className={css.settingLabel} htmlFor="setting-toolbar-position">
+                      Toolbar Position
                     </label>
-                    <select
-                      id="setting-mathjax-font"
-                      className={css.select}
-                      value={settings.rendering.mathJaxFont}
-                      onChange={(e) => { updateRenderingSettings({ mathJaxFont: e.target.value as MathJaxFont }); }}
-                    >
-                      {MATHJAX_FONTS.map(({ value, label }) => (
-                        <option key={value} value={value}>{label}</option>
-                      ))}
+                    <select id="setting-toolbar-position" className={css.select} value={settings.toolbar.dock}
+                      onChange={(event) => { updateToolbarSettings({ dock: event.target.value as ToolbarDock }); }}>
+                      <option value="left">Left</option><option value="right">Right</option><option value="top">Top</option>
+                      <option value="bottom">Bottom</option><option value="floating">Floating</option>
                     </select>
+                    <Reset label="Toolbar Position" changed={settings.toolbar.dock !== DEFAULT_SETTINGS.toolbar.dock}
+                      onReset={() => { updateToolbarSettings({ dock: DEFAULT_SETTINGS.toolbar.dock }); }} />
                   </div>
-                  <div className={css.fontPreviewRow}>
-                    <img
-                      key={settings.rendering.mathJaxFont}
-                      className={css.fontPreviewImg}
-                      src={`${import.meta.env.BASE_URL}font-previews/${settings.rendering.mathJaxFont}.svg`}
-                      alt={`Preview of ${settings.rendering.mathJaxFont}`}
-                    />
+
+                  <div className={css.settingRow}>
+                    <label className={css.settingLabel} htmlFor="setting-indent-size">
+                      Generated Source Indent
+                    </label>
+                    <select id="setting-indent-size" className={css.select} value={settings.editor.indentSize}
+                      onChange={(event) => { updateEditorSettings({ indentSize: Number(event.target.value) as 2 | 4 }); }}>
+                      <option value={2}>2 spaces</option>
+                      <option value={4}>4 spaces</option>
+                    </select>
+                    <Reset label="Generated Source Indent" changed={settings.editor.indentSize !== DEFAULT_SETTINGS.editor.indentSize}
+                      onReset={() => { updateEditorSettings({ indentSize: DEFAULT_SETTINGS.editor.indentSize }); }} />
                   </div>
                 </div>
 
-                <div className={css.resetRow}>
-                  <button
-                    type="button"
-                    className={css.resetButton}
-                    data-testid="settings-reset-canvas"
-                    onClick={resetActiveCategoryToDefaults}
-                  >
-                    Reset to Defaults
-                  </button>
-                </div>
               </div>
             )}
           </div>

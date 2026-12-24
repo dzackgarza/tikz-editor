@@ -1,9 +1,11 @@
+import { resolveFigureCoordinateFrame } from "./coordinate-frame.js";
+import { inverseMatrix, applyMatrix } from "../semantic/transform.js";
 import type {
   EditHandle,
   EvaluateOptions
 } from "../semantic/types.js";
 import type { WorldPoint, WorldBounds } from "../coords/points.js";
-import type { NodeItem, PathItem, PathStatement, Statement, Span } from "../ast/types.js";
+import type { PathItem, PathStatement, Statement, Span } from "../ast/types.js";
 import type { SourcePatch } from "./types.js";
 import { applyEditIntent } from "./apply.js";
 import { replaceSpan } from "./patch.js";
@@ -22,6 +24,7 @@ import {
 } from "./statement-ops.js";
 import { normalizeElementIds, uniqueStrings } from "./statement-find.js";
 import type { PathPointKind } from "./path-editing.js";
+import { ensureNodeSourceHasName } from "./node-naming.js";
 import {
   applyMovePathAttachedNodeAction,
   type MovePathAttachedNodeAction
@@ -37,6 +40,7 @@ import {
   applyPasteStatementsAction
 } from "./actions/paste-duplicate.js";
 import {
+  applyAddPathAttachedNodeAction,
   applyAppendToPathAction,
   applyDeletePathPointAction,
   applyInsertPathPointAction,
@@ -63,6 +67,7 @@ import {
   PROPERTY_WRITE_CLEANUP_NOOP_REASON
 } from "./property-write-planner.js";
 import { applyGroupElementsAction, applyUngroupElementsAction } from "./actions/group-ungroup-actions.js";
+import { applyAddLayerAction, applyMoveIntoScopeAction } from "./actions/layer-actions.js";
 import { applyRepeatElementsAction } from "./actions/repeat.js";
 import {
   applyAddTreeChildAction,
@@ -89,6 +94,7 @@ import { patchesMatchSourceTransition } from "./source-patches.js";
 import type { SemanticPropertyId } from "./property-registry.js";
 import { flattenForeachInSource, type FlattenForeachTarget } from "../foreach/flatten.js";
 import { applySetFigureBoundsAction, type SetFigureBoundsAction } from "./figure-bounds.js";
+import { applyNamedStyleAction, type NamedStyleAction } from "./actions/named-style-actions.js";
 
 export type ResizeRole =
   | "top-left"
@@ -108,6 +114,7 @@ export { PATH_ATTACHED_NODE_EDIT_NOOP_REASON } from "./actions/path-attached-nod
 export { PROPERTY_WRITE_CLEANUP_NOOP_REASON };
 
 export type EditAction =
+  | NamedStyleAction
   | { kind: "moveElement"; elementId: string; delta: WorldPoint; formatPrecision?: DragFormatPrecision }
   | { kind: "moveElements"; elementIds: string[]; delta: WorldPoint; formatPrecision?: DragFormatPrecision }
   | { kind: "alignElements"; elementIds: string[]; mode: AlignMode }
@@ -120,6 +127,7 @@ export type EditAction =
   | { kind: "toggleClosedPath"; elementId: string; closed: boolean }
   | { kind: "deletePathPoint"; elementId: string; handleId: string }
   | { kind: "setPathPointKind"; elementId: string; handleId: string; pointKind: PathPointKind }
+  | { kind: "addPathAttachedNode"; elementId: string; point: WorldPoint; text: string; textColor: string }
   | { kind: "appendToPath"; elementId: string; end: "start" | "end"; segmentSource: string }
   | { kind: "insertPathPoint"; elementId: string; segmentIndex: number; point: WorldPoint }
   | {
@@ -159,6 +167,8 @@ export type EditAction =
   | ConvertNodePositionToAbsoluteAction
   | { kind: "reorderElements"; elementIds: string[]; direction: ReorderDirection }
   | { kind: "groupElements"; elementIds: string[] }
+  | { kind: "moveIntoScope"; elementIds: string[]; scopeId: string }
+  | { kind: "addLayer"; name: string }
   | { kind: "ungroupElements"; elementIds: string[] }
   | {
       kind: "repeatElements";
@@ -209,7 +219,6 @@ export type EditActionResult =
   | { kind: "error"; message: string };
 
 const DEFAULT_DUPLICATE_OFFSET_PT = 0.25 * PT_PER_CM;
-const GENERATED_NODE_NAME_RE = /(?:^|[^A-Za-z0-9_-])(node\d+)(?![A-Za-z0-9_-])/g;
 
 export type EditActionApplyOptions = {
   evaluateOptions?: EvaluateOptions;
@@ -270,6 +279,8 @@ export function applyEditAction(
         return applyAppendToPathAction(source, action, parseOptions);
       case "insertPathPoint":
         return applyInsertPathPointAction(source, editHandles, action, parseOptions);
+      case "addPathAttachedNode":
+        return applyAddPathAttachedNodeAction(source, editHandles, action, parseOptions);
       case "moveElement":
         return applyMoveElements(source, editHandles, [action.elementId], action.delta, parseOptions, action.formatPrecision);
       case "moveElements":
@@ -280,6 +291,9 @@ export function applyEditAction(
         return applyDistributeElements(source, action, parseOptions);
       case "setProperty":
         return applySetProperty(source, action, parseOptions);
+      case "saveNamedStyle":
+      case "applyNamedStyle":
+        return applyNamedStyleAction(source, action, parseOptions);
       case "rotateElement":
         return applyRotateElementAction(source, action, evaluateOptions, parseOptions);
       case "updateNodeText":
@@ -316,6 +330,10 @@ export function applyEditAction(
         return applyReorderElementsAction(source, action.elementIds, action.direction, parseOptions);
       case "groupElements":
         return applyGroupElements(source, action, parseOptions);
+      case "moveIntoScope":
+        return applyMoveIntoScopeAction(source, action.elementIds, action.scopeId, parseOptions);
+      case "addLayer":
+        return applyAddLayerAction(source, action.name);
       case "ungroupElements":
         return applyUngroupElements(source, action, parseOptions);
       case "repeatElements":
@@ -564,8 +582,6 @@ function applyConnectHandle(
     kind: "success",
     newSource,
     patches,
-    // Reordering can renumber statement source ids, so avoid stale id hints.
-    // Returning [] forces the drag path to use full recompute for this frame.
     changedSourceIds: reordered || nameResolution.insertedSpan ? [] : [handle.sourceRef.sourceId]
   };
 }
@@ -642,107 +658,6 @@ function resolveAnchorNodeName(
     insertedSpan: named.insertedSpan,
     insertedLength: named.insertedLength
   };
-}
-
-function ensureNodeSourceHasName(
-  source: string,
-  nodeSourceId: string,
-  parseOptions: EditParseOptions
-): { source: string; name: string; insertedSpan?: Span; insertedLength: number } | null {
-  const snapshot = parseStatementSnapshot(source, parseOptions);
-  const ref = snapshot.byId.get(nodeSourceId);
-  if (ref?.statement.kind !== "Path") {
-    return null;
-  }
-  const node = findNodeItemForSourceId(ref.statement, nodeSourceId);
-  if (!node) {
-    return null;
-  }
-  const existingName = node.name?.trim();
-  if (existingName) {
-    return { source, name: existingName, insertedLength: 0 };
-  }
-
-  const name = nextGeneratedNodeName(source);
-  const insertAt = nodeNameInsertionOffset(source, ref.statement, node);
-  if (insertAt == null) {
-    return null;
-  }
-  const insertion = ` (${name})`;
-  return {
-    source: source.slice(0, insertAt) + insertion + source.slice(insertAt),
-    name,
-    insertedSpan: { from: insertAt, to: insertAt },
-    insertedLength: insertion.length
-  };
-}
-
-function findNodeItemForSourceId(statement: PathStatement, sourceId: string): NodeItem | null {
-  const statementHasTreeChildren = statement.items.some((candidate) => candidate.kind === "ChildOperation");
-  const isSyntheticTreeChildStatement = statement.id.includes(":tree-child:");
-  for (const item of statement.items) {
-    if (item.kind !== "Node") {
-      continue;
-    }
-    const shouldUseStatementSourceId =
-      item.adornment != null ||
-      statement.command === "node" ||
-      statementHasTreeChildren ||
-      isSyntheticTreeChildStatement;
-    const itemSourceId = shouldUseStatementSourceId ? statement.id : item.id;
-    if (itemSourceId === sourceId) {
-      return item;
-    }
-  }
-  return null;
-}
-
-function nodeNameInsertionOffset(source: string, statement: PathStatement, node: NodeItem): number | null {
-  if (statement.command === "node") {
-    if (node.optionsSpan) {
-      return node.optionsSpan.to;
-    }
-    if (statement.options) {
-      const optionEnd = statement.options.entries.reduce((max, entry) => Math.max(max, entry.span.to), statement.span.from);
-      const rawAfterOptions = source.slice(optionEnd, statement.span.to);
-      const closeIndex = rawAfterOptions.indexOf("]");
-      if (closeIndex >= 0) {
-        return optionEnd + closeIndex + 1;
-      }
-    }
-    const raw = source.slice(statement.span.from, statement.span.to);
-    const match = /^\\node\b/u.exec(raw);
-    if (match) {
-      return statement.span.from + match[0].length;
-    }
-    return null;
-  }
-  if (node.optionsSpan) {
-    return node.optionsSpan.to;
-  }
-  const raw = source.slice(node.span.from, node.span.to);
-  const match = /^\\node\b/u.exec(raw);
-  if (match) {
-    return node.span.from + match[0].length;
-  }
-  return null;
-}
-
-function nextGeneratedNodeName(source: string): string {
-  const used = new Set<string>();
-  for (const match of source.matchAll(GENERATED_NODE_NAME_RE)) {
-    const name = match[1];
-    if (name) {
-      used.add(name);
-    }
-  }
-  for (let index = 1; index < Number.MAX_SAFE_INTEGER; index += 1) {
-    const candidate = `node${index}`;
-    if (!used.has(candidate)) {
-      return candidate;
-    }
-  }
-  return `node${Date.now()}`;
 }
 
 function shiftSpan(span: Span, insertedSpan: Span | undefined, insertedLength: number): Span {
@@ -1100,7 +1015,11 @@ function applyAddElement(
 ): EditActionResult {
   const beforeStatements = parseStatementSnapshot(source, parseOptions);
   const resolved = resolveElementTemplateAnchorNames(source, template, parseOptions);
-  const snippet = generateElementSource(resolved.template, at);
+  const inverse = inverseMatrix(resolveFigureCoordinateFrame(resolved.source, parseOptions));
+  if (!inverse) return { kind: "unsupported", reason: "The figure coordinate transform is singular; restore an invertible transform before adding geometry." };
+  const toSource = (point: WorldPoint) => applyMatrix(inverse, point);
+  const templateInSourceFrame = convertTemplateToSourceFrame(resolved.template, toSource, at);
+  const snippet = generateElementSource(templateInSourceFrame, toSource(at));
   const parsedForInsertion = parseTikzForEdit(resolved.source, parseOptions);
 
   const newSource = insertElementIntoSource(resolved.source, snippet, parsedForInsertion.figure.span);
@@ -1149,4 +1068,23 @@ function computeReplacementPatch(oldSource: string, newSource: string): SourcePa
     newSpan: { from: prefix, to: newSuffix },
     replacement: newSource.slice(prefix, newSuffix)
   };
+}
+
+function convertTemplateToSourceFrame(template: ElementTemplate, toSource: (point: WorldPoint) => WorldPoint, at: WorldPoint): ElementTemplate {
+  switch (template.kind) {
+    case "line": return { ...template, to: template.to ? toSource(template.to) : undefined };
+    case "bezier": return { ...template, to: template.to ? toSource(template.to) : undefined, control1: template.control1 ? toSource(template.control1) : undefined, control2: template.control2 ? toSource(template.control2) : undefined };
+    case "grid": case "rectangle": case "ellipse": return { ...template, corner: template.corner ? toSource(template.corner) : undefined };
+    case "circle": case "filledCircle": return { ...template, edge: template.edge ? toSource(template.edge) : undefined };
+    case "arc": {
+      const start = toSource(template.start), end = toSource(template.end);
+      const center = toSource(at);
+      const startBase = Math.atan2(start.y - center.y, start.x - center.x) * 180 / Math.PI;
+      const endBase = Math.atan2(end.y - center.y, end.x - center.x) * 180 / Math.PI;
+      const desiredSweep = template.startAngle != null && template.endAngle != null ? template.endAngle - template.startAngle : null;
+      const endAngle = desiredSweep == null ? undefined : endBase + 360 * Math.round((startBase + desiredSweep - endBase) / 360);
+      return { ...template, start, end, startAngle: desiredSweep == null ? undefined : startBase, endAngle };
+    }
+    case "node": case "matrix": case "image": return template;
+  }
 }

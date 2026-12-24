@@ -3,8 +3,7 @@ import { clientPoint, px, pt, worldBounds, worldVector } from "tikz-editor/coord
 import { buildSnapContext, collectSelectionGeometryFromBounds, collectSourceWorldBounds, type SnapBounds, type SnapGuideInput, type SnapLine, type SnapSettingsPatch } from "tikz-editor/edit/snapping";
 import type { EditHandle, SceneElement } from "tikz-editor/semantic/types";
 import type { ClientPoint, WorldBounds, WorldPoint } from "../coords/types";
-import { resolveEligibleExplicitPath, type ExplicitPathAnalysis } from "tikz-editor/edit/path-editing";
-import { closestPointOnLine, closestPointOnCubic } from "tikz-editor/edit/curve-math";
+import { findClosestSegmentWorldPoint, resolveEligibleExplicitPath } from "tikz-editor/edit/path-editing";
 import type { CanvasTransform, ToolMode } from "../../store/types";
 import { clientToWorldPoint } from "./geometry";
 import { makeMergeKey, selectionAnchorRatioFromPoint } from "./panel-helpers";
@@ -27,6 +26,7 @@ import type {
   ValueSetter
 } from "./types";
 import type { HitRegion } from "./hit-regions";
+import { resolveEquationNodeTarget, type EquationNodeTarget } from "../equation-utils";
 
 export type UseCanvasElementInteractionsArgs = {
   svgResult: CanvasSnapshot["svg"];
@@ -38,6 +38,7 @@ export type UseCanvasElementInteractionsArgs = {
   closeTextEditingSession: () => void;
   interactionSvgRef: RefObject<SVGSVGElement | null>;
   dispatch: CanvasDispatch;
+  onSelectedElementPress: (press: Pick<PointerEvent, "pointerId" | "clientX" | "clientY" | "timeStamp">) => void;
   draggableSourceIds: ReadonlySet<string>;
   directManipulationDisabledReasonBySourceId?: ReadonlyMap<string, string>;
   snapshot: CanvasSnapshot;
@@ -52,15 +53,13 @@ export type UseCanvasElementInteractionsArgs = {
   viewportWorldBounds: WorldBounds | null;
   setDragState: ValueSetter<DragState | null>;
   resolveEditableTextTarget: (targetId: string, region?: HitRegion) => EditableTextTarget | null;
-  densePathSourceIds: ReadonlySet<string>;
-  expandedDensePathSourceId: string | null;
-  setExpandedDensePathSourceId: StateSetter<string | null>;
   scopeOverlay: ScopeOverlayIndex;
   focusedScopeId: string | null;
   applyActionWithFeedback: ApplyActionWithFeedbackFn;
   activeFigureId: string | null;
   parseOptions: CanvasEditParseOptions;
   onNodePositionTargetPick?: (targetId: string) => boolean;
+  onOpenEquationEditor: (target: EquationNodeTarget) => void;
 };
 
 function clientPointFromEvent(event: Pick<PointerEvent | ReactPointerEvent<SVGElement> | ReactMouseEvent<SVGElement>, "clientX" | "clientY">): ClientPoint {
@@ -78,6 +77,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
     closeTextEditingSession,
     interactionSvgRef,
     dispatch,
+    onSelectedElementPress,
     draggableSourceIds,
     directManipulationDisabledReasonBySourceId,
     snapshot,
@@ -92,15 +92,13 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
     viewportWorldBounds,
     setDragState,
     resolveEditableTextTarget,
-    densePathSourceIds,
-    expandedDensePathSourceId,
-    setExpandedDensePathSourceId,
     scopeOverlay,
     focusedScopeId,
     applyActionWithFeedback,
     activeFigureId,
     parseOptions,
-    onNodePositionTargetPick
+    onNodePositionTargetPick,
+    onOpenEquationEditor
   } = args;
 
   const pendingScopeDrillRef = useRef<{
@@ -128,6 +126,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
       pointerId: number,
       world: WorldPoint,
       draggedIds: string[],
+      startClient: ClientPoint,
       options: { adornmentDragFromText?: boolean } = {}
     ) => {
       if (draggedIds.some((id) => !draggableSourceIds.has(id))) {
@@ -198,7 +197,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
         ), { sourceId: scopeId }));
       }
 
-      const initialSelection = collectSelectionGeometryFromBounds(worldInteractionBoundsBySource, draggedIds);
+      const initialSelection = collectSelectionGeometryFromBounds(worldInteractionBoundsBySource, draggedIds, snapshot.scene?.elements ?? []);
       const selectionAnchorRatio = initialSelection
         ? selectionAnchorRatioFromPoint(initialSelection.bounds, world)
         : null;
@@ -209,10 +208,12 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
         pointerId,
         elementIds: draggedIds,
         startWorld: world,
+        startClient,
         adornmentDragFromText:
           draggedIds.length === 1 && draggedIds[0]?.startsWith("node-adornment:")
             ? options.adornmentDragFromText === true
             : undefined,
+        base: { source, editHandles: snapshot.editHandles },
         lastAppliedTotalDelta: worldVector(pt(0), pt(0)),
         snapContext,
         initialSelection,
@@ -243,6 +244,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
       setWarning,
       snapGuideInput,
       snapSettingsPatch,
+      snapshot.editHandles,
       snapshot.scene,
       snapshot.source,
       source,
@@ -270,7 +272,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
       if (!world) {
         return;
       }
-      startElementDrag(event.pointerId, world, pending.dragIds);
+      startElementDrag(event.pointerId, world, pending.dragIds, pending.startClient);
       pending.dragStarted = true;
     }
 
@@ -332,7 +334,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
         });
       }
       closeTextEditingSession();
-      startElementDrag(event.pointerId, world, pending.dragIds);
+      startElementDrag(event.pointerId, world, pending.dragIds, pending.startClient);
       pending.dragStarted = true;
     }
 
@@ -362,7 +364,6 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
           pointerId: event.pointerId,
           currentTarget: {
             setPointerCapture() {
-              // No-op for deferred text activation outside the original React event.
             }
           }
         } as unknown as ReactPointerEvent<SVGElement>,
@@ -435,7 +436,6 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
 
       if (!additiveSelection && matrixEdgeSelection && event.button === 0) {
         closeTextEditingSession();
-        setExpandedDensePathSourceId(null);
         dispatch({ type: "SELECT_RANGE", ids: matrixEdgeSelection.selectionIds });
         dispatch({
           type: "SET_FOCUSED_SCOPE",
@@ -445,7 +445,10 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
         return;
       }
 
-      const textTarget = resolvedTargetId === targetId ? resolveEditableTextTarget(targetId, region) : null;
+      const isImage = snapshot.scene?.elements.some(
+        (element) => element.sourceRef.sourceId === targetId && element.kind === "Text" && element.textRenderInfo?.mode === "image"
+      );
+      const textTarget = resolvedTargetId === targetId && !isImage ? resolveEditableTextTarget(targetId, region) : null;
       if (!additiveSelection && textTarget) {
         const draggedIds = alreadySelected && selectedElementIds.size > 0 ? [...selectedElementIds] : [resolvedTargetId];
         const supportsDeferredTextDrag = snapshot.editHandles.some(
@@ -482,14 +485,6 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
 
       const isAdornmentTarget = resolvedTargetId.startsWith("node-adornment:");
       closeTextEditingSession();
-
-      // Keep dense-path expansion when re-clicking the same selected dense path.
-      if (
-        !additiveSelection &&
-        !(expandedDensePathSourceId != null && resolvedTargetId === expandedDensePathSourceId)
-      ) {
-        setExpandedDensePathSourceId(null);
-      }
 
       const singleSelectedId = selectedElementIds.size === 1
         ? (selectedElementIds.values().next().value ?? null)
@@ -533,12 +528,11 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
           scopeId: resolveFocusedScopeIdForSelection(resolvedTargetId, scopeOverlay)
         });
         if (isAdornmentTarget || event.pointerType === "touch") {
-          // On touch: selecting an unselected element doesn't immediately start a drag;
-          // the user can begin a new gesture to drag once it's selected.
           setSnapLines([]);
           return;
         }
       } else if (selectedElementIds.size === 1 && selectedElementIds.has(resolvedTargetId)) {
+        onSelectedElementPress(event);
         dispatch({
           type: "SET_FOCUSED_SCOPE",
           scopeId: resolveFocusedScopeIdForSelection(resolvedTargetId, scopeOverlay)
@@ -549,34 +543,34 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
         isAdornmentTarget &&
         region?.shape === "rect" &&
         typeof region.sceneTextKey === "string";
-      startElementDrag(event.pointerId, world, draggedIds, { adornmentDragFromText });
+      startElementDrag(event.pointerId, world, draggedIds, clientPoint, { adornmentDragFromText });
     },
     [
       beginCanvasTextInteraction,
       dispatch,
+      onSelectedElementPress,
       draggableSourceIds,
       focusedScopeId,
       interactionSvgRef,
       onBucketFillRegion,
       onNodePositionTargetPick,
-      expandedDensePathSourceId,
       resolveEditableTextTarget,
       selectedElementIds,
       suppressNextBackgroundClickRef,
-      setExpandedDensePathSourceId,
       setSnapLines,
       closeTextEditingSession,
       startElementDrag,
       scopeOverlay,
       snapshot.editHandles,
+      snapshot.scene,
       svgResult,
       toolMode,
       viewportRef
     ]
   );
 
-  const tryInsertPathWorldPoint = useCallback(
-    (event: ReactMouseEvent<SVGElement>, sourceId: string): boolean => {
+  const insertPathPointAt = useCallback(
+    (client: ClientPoint, sourceId: string): boolean => {
       if (!svgResult || snapshot.source !== source) return false;
 
       const resolved = resolveEligibleExplicitPath(
@@ -590,13 +584,12 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
       if (resolved.kind !== "eligible") return false;
       const analysis = resolved.analysis;
 
-      const world = clientToWorldPoint(clientPointFromEvent(event), interactionSvgRef.current, svgResult.viewBox);
+      const world = clientToWorldPoint(client, interactionSvgRef.current, svgResult.viewBox);
       if (!world) return false;
 
-      const result = findClosestSegmentWorldPoint(snapshot.editHandles, sourceId, analysis, world);
+      const result = findClosestSegmentWorldPoint(snapshot.editHandles, sourceId, analysis, world, source);
       if (!result) return false;
 
-      // Threshold: 12px screen distance
       const thresholdWorld = 12 / canvasTransform.scale;
       if (result.distance > thresholdWorld) return false;
 
@@ -621,51 +614,30 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
       event.preventDefault();
       event.stopPropagation();
       if (textTarget) {
+        const equation = resolveEquationNodeTarget(source, sourceId, parseOptions);
+        if (equation) {
+          closeTextEditingSession();
+          onOpenEquationEditor(equation);
+        }
         return;
       }
       viewportRef.current?.focus({ preventScroll: true });
-
-      if (densePathSourceIds.has(sourceId)) {
-        if (expandedDensePathSourceId === sourceId) {
-          // Expanded dense paths should use double-click for point insertion first.
-          if (tryInsertPathWorldPoint(event, sourceId)) {
-            return;
-          }
-          // Missed insertion is a no-op; keep dense path expanded.
-          return;
-        }
-        dispatch({ type: "SELECT", id: sourceId, additive: false });
-        dispatch({
-          type: "SET_FOCUSED_SCOPE",
-          scopeId: resolveFocusedScopeIdForSelection(sourceId, scopeOverlay)
-        });
-        setExpandedDensePathSourceId(sourceId);
-        closeTextEditingSession();
-        return;
-      }
-
-      // Try to insert a point on a path segment
-      if (tryInsertPathWorldPoint(event, sourceId)) {
-        return;
-      }
     },
     [
-      dispatch,
-      densePathSourceIds,
-      scopeOverlay,
-      setExpandedDensePathSourceId,
       closeTextEditingSession,
       toolMode,
       viewportRef,
-      expandedDensePathSourceId,
       resolveEditableTextTarget,
-      tryInsertPathWorldPoint
+      source,
+      parseOptions,
+      onOpenEquationEditor
     ]
   );
 
   return {
     onElementPointerDown,
-    onElementDoubleClick
+    onElementDoubleClick,
+    insertPathPointAt
   };
 }
 
@@ -705,72 +677,4 @@ export function collectSnapExcludedSourceIds(
 
 function isSyntheticTreeDescendantSourceId(candidateSourceId: string, selectedSourceId: string): boolean {
   return candidateSourceId.startsWith(`${selectedSourceId}:tree-child:`);
-}
-
-function findClosestSegmentWorldPoint(
-  editHandles: readonly EditHandle[],
-  sourceId: string,
-  analysis: ExplicitPathAnalysis,
-  pointer: WorldPoint
-): { segmentIndex: number; point: WorldPoint; distance: number } | null {
-  let best: { segmentIndex: number; point: WorldPoint; distance: number } | null = null;
-
-  for (let i = 0; i < analysis.segments.length; i++) {
-    const seg = analysis.segments[i];
-    const startW = resolveAnchorWorld(editHandles, sourceId, analysis.anchors[seg.startAnchorIndex]);
-    const endW = resolveAnchorWorld(editHandles, sourceId, analysis.anchors[seg.endAnchorIndex]);
-    if (!startW || !endW) continue;
-
-    let closest: { point: WorldPoint };
-    if (seg.kind === "line") {
-      closest = closestPointOnLine(pointer, startW, endW);
-    } else if (seg.kind === "cubic") {
-      const c1Item = seg.control1Index != null ? analysis.statement.items[seg.control1Index] : null;
-      const c2Item = seg.control2Index != null ? analysis.statement.items[seg.control2Index] : null;
-      if (c1Item?.kind !== "Coordinate" || c2Item?.kind !== "Coordinate") continue;
-      const c1W = resolveControlWorld(editHandles, sourceId, c1Item.span);
-      const c2W = seg.usedAnd ? resolveControlWorld(editHandles, sourceId, c2Item.span) : c1W;
-      if (!c1W || !c2W) continue;
-      closest = closestPointOnCubic(pointer, startW, c1W, c2W, endW);
-    } else {
-      continue;
-    }
-
-    const dist = Math.hypot(closest.point.x - pointer.x, closest.point.y - pointer.y);
-    if (!best || dist < best.distance) {
-      best = { segmentIndex: i, point: closest.point, distance: dist };
-    }
-  }
-
-  return best;
-}
-
-function resolveAnchorWorld(
-  editHandles: readonly EditHandle[],
-  sourceId: string,
-  anchor: ExplicitPathAnalysis["anchors"][number]
-): WorldPoint | null {
-  const handle = editHandles.find(
-    (h) =>
-      h.sourceRef.sourceId === sourceId &&
-      h.kind === "path-point" &&
-      h.sourceRef.sourceSpan.from === anchor.item.span.from &&
-      h.sourceRef.sourceSpan.to === anchor.item.span.to
-  );
-  return handle ? handle.world : null;
-}
-
-function resolveControlWorld(
-  editHandles: readonly EditHandle[],
-  sourceId: string,
-  span: { from: number; to: number }
-): WorldPoint | null {
-  const handle = editHandles.find(
-    (h) =>
-      h.sourceRef.sourceId === sourceId &&
-      h.kind === "path-control" &&
-      h.sourceRef.sourceSpan.from === span.from &&
-      h.sourceRef.sourceSpan.to === span.to
-  );
-  return handle ? handle.world : null;
 }

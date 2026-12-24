@@ -1,4 +1,3 @@
-/** @vitest-environment jsdom */
 
 import React from "react";
 import { act } from "react";
@@ -19,14 +18,16 @@ type MockStatusBarState = {
   activeDocumentId: string;
   documents: Record<string, { dirty: boolean }>;
   canvasTransform: { translateX: number; translateY: number; scale: number };
-  fitToContentModeActive: boolean;
+  canvasFitToContentScale: number | null;
   showGrid: boolean;
+  showRulers: boolean;
+  showGuides: boolean;
+  showDocumentBounds: boolean;
   selectedElementIds: Set<string>;
   pendingRequestId: string | null;
   toolMode: ToolMode;
   activeCanvasDragKind: CanvasDragKind | null;
   activeSourceScrubSourceId: string | null;
-  canvasStatusHint: string | null;
   dispatch: (action: EditorAction) => void;
 };
 
@@ -44,14 +45,16 @@ const mocks = vi.hoisted(() => {
     activeDocumentId: "doc-1",
     documents: { "doc-1": { dirty: false } },
     canvasTransform: { translateX: 0, translateY: 0, scale: 1 },
-    fitToContentModeActive: false,
+    canvasFitToContentScale: null,
     showGrid: true,
+    showRulers: false,
+    showGuides: false,
+    showDocumentBounds: false,
     selectedElementIds: new Set(),
     pendingRequestId: null,
     toolMode: "select",
     activeCanvasDragKind: null,
     activeSourceScrubSourceId: null,
-    canvasStatusHint: null,
     dispatch
   };
   return { dispatch, storeState };
@@ -83,13 +86,18 @@ describe("StatusBar", () => {
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     mocks.dispatch.mockReset();
-    mocks.storeState.fitToContentModeActive = false;
     mocks.storeState.showGrid = true;
     mocks.storeState.canvasTransform = { translateX: 0, translateY: 0, scale: 1 };
     mocks.storeState.toolMode = "select";
     mocks.storeState.activeCanvasDragKind = null;
     mocks.storeState.activeSourceScrubSourceId = null;
-    mocks.storeState.canvasStatusHint = null;
+    if (typeof window.ResizeObserver !== "function") {
+      window.ResizeObserver = class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      };
+    }
 
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -103,14 +111,26 @@ describe("StatusBar", () => {
     container.remove();
   });
 
-  it("requests fit to content when the fit toggle is off", async () => {
+  async function openZoomAndDisplay(): Promise<void> {
     await act(async () => {
       root.render(React.createElement(StatusBar));
     });
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Zoom and display"]');
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger?.click();
+    });
+  }
 
-    const fitButton = container.querySelector<HTMLButtonElement>('button[aria-label="Fit to content"]');
-    expect(fitButton).not.toBeNull();
-    expect(fitButton?.getAttribute("aria-pressed")).toBe("false");
+  function popupButton(label: string): HTMLButtonElement | undefined {
+    return Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === label);
+  }
+
+  it("requests a fit from the zoom readout's Fit diagram button", async () => {
+    await openZoomAndDisplay();
+
+    const fitButton = popupButton("Fit diagram");
+    expect(fitButton).toBeDefined();
 
     await act(async () => {
       fitButton?.click();
@@ -120,32 +140,10 @@ describe("StatusBar", () => {
     expect(mocks.dispatch).toHaveBeenCalledWith({ type: "REQUEST_FIT_TO_CONTENT" });
   });
 
-  it("turns fit tracking off without requesting a fit when the fit toggle is on", async () => {
-    mocks.storeState.fitToContentModeActive = true;
+  it("toggles the grid from the zoom readout's Grid button", async () => {
+    await openZoomAndDisplay();
 
-    await act(async () => {
-      root.render(React.createElement(StatusBar));
-    });
-
-    const fitButton = container.querySelector<HTMLButtonElement>('button[aria-label="Fit to content"]');
-    expect(fitButton).not.toBeNull();
-    expect(fitButton?.getAttribute("aria-pressed")).toBe("true");
-
-    await act(async () => {
-      fitButton?.click();
-    });
-
-    expect(mocks.dispatch).toHaveBeenCalledTimes(1);
-    expect(mocks.dispatch).toHaveBeenCalledWith({ type: "SET_FIT_TO_CONTENT_MODE", active: false });
-  });
-
-  it("dispatches the existing grid toggle from the grid button", async () => {
-    await act(async () => {
-      root.render(React.createElement(StatusBar));
-    });
-
-    const gridButton = container.querySelector<HTMLButtonElement>('button[aria-label="Hide grid"]');
-    expect(gridButton).not.toBeNull();
+    const gridButton = popupButton("Grid");
     expect(gridButton?.getAttribute("aria-pressed")).toBe("true");
 
     await act(async () => {
@@ -154,16 +152,6 @@ describe("StatusBar", () => {
 
     expect(mocks.dispatch).toHaveBeenCalledTimes(1);
     expect(mocks.dispatch).toHaveBeenCalledWith({ type: "TOGGLE_CANVAS_AID", aid: "grid" });
-  });
-
-  it("shows canvas guidance from shared UI state", async () => {
-    mocks.storeState.canvasStatusHint = "Double-click path to add a point.";
-
-    await act(async () => {
-      root.render(React.createElement(StatusBar));
-    });
-
-    expect(container.textContent).toContain("Double-click path to add a point.");
   });
 
   it("shows modifier hints for active rotate drags", async () => {

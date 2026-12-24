@@ -55,7 +55,7 @@ describe("getInspectorDescriptor – path controls", () => {
     if (!strokeColor || strokeColor.kind !== "color") {
       throw new Error("Expected stroke color property");
     }
-    expect(strokeColor.value).toBe("blue");
+    expect(strokeColor.value).toBe("rgba(0,0,255,1)");
     expect(strokeColor.write.writable).toBe(true);
 
     const lineWidth = strokeSection.properties.find((property) => property.kind === "lineWidth");
@@ -210,7 +210,7 @@ describe("getInspectorDescriptor – path controls", () => {
     expect(arrowProperties).toHaveLength(0);
   });
 
-  it("orders regular path sections as geometry before paint", () => {
+  it("orders regular path sections as style before geometry", () => {
     const source = String.raw`\begin{tikzpicture}
   \draw[fill=blue] (0,0) rectangle (1,1);
 \end{tikzpicture}`;
@@ -227,8 +227,9 @@ describe("getInspectorDescriptor – path controls", () => {
     });
     const sectionIds = descriptor.sections.map((section) => section.id);
 
-    expect(sectionIds.indexOf("path")).toBeLessThan(sectionIds.indexOf("stroke"));
     expect(sectionIds.indexOf("stroke")).toBeLessThan(sectionIds.indexOf("fill"));
+    expect(sectionIds.indexOf("stroke")).toBeLessThan(sectionIds.indexOf("path"));
+    expect(sectionIds.indexOf("fill")).toBeLessThan(sectionIds.indexOf("path"));
   });
 
   it("shows grid controls for a single grid operation with keyword-targeted writes", () => {
@@ -250,9 +251,9 @@ describe("getInspectorDescriptor – path controls", () => {
     expect(sectionIds).toContain("grid");
     expect(sectionIds).toContain("path");
     expect(sectionIds).toContain("stroke");
-    expect(sectionIds.indexOf("grid")).toBeLessThan(sectionIds.indexOf("stroke"));
-    expect(sectionIds.indexOf("grid")).toBeLessThan(sectionIds.indexOf("path"));
-    expect(sectionIds.indexOf("path")).toBeLessThan(sectionIds.indexOf("stroke"));
+    expect(sectionIds.indexOf("stroke")).toBeLessThan(sectionIds.indexOf("grid"));
+    expect(sectionIds.indexOf("stroke")).toBeLessThan(sectionIds.indexOf("path"));
+    expect(sectionIds.indexOf("path")).toBeLessThan(sectionIds.indexOf("grid"));
 
     const gridSection = descriptor.sections.find((section) => section.id === "grid");
     expect(gridSection).toBeDefined();
@@ -279,9 +280,9 @@ describe("getInspectorDescriptor – path controls", () => {
     expect(step.defaultValue).toBe(1);
     expect(xstep.defaultValue).toBe(1);
     expect(ystep.defaultValue).toBe(1);
-    expect(step.unit).toBe("cm");
-    expect(xstep.unit).toBe("cm");
-    expect(ystep.unit).toBe("cm");
+    expect(step.unit).toBeUndefined();
+    expect(xstep.unit).toBeUndefined();
+    expect(ystep.unit).toBeUndefined();
     expect(step.step).toBeCloseTo(0.1, 6);
     expect(xstep.step).toBeCloseTo(0.1, 6);
     expect(ystep.step).toBeCloseTo(0.1, 6);
@@ -848,6 +849,25 @@ describe("getInspectorDescriptor – path controls", () => {
     expect(fillMode.value).toBe("solid");
   });
 
+  it("detects explicit no-fill paint mode", () => {
+    const source = String.raw`\begin{tikzpicture}
+  \draw[fill=none] (0,0) rectangle (1,1);
+\end{tikzpicture}`;
+    const rendered = renderTikzToSvg(source);
+    const element = rendered.semantic.scene.elements.find((entry) => entry.kind === "Path");
+    expect(element).toBeDefined();
+    if (!element) {
+      throw new Error("Expected a path element");
+    }
+
+    const descriptor = getInspectorDescriptor(element, {
+      source,
+      editHandles: rendered.semantic.editHandles
+    });
+    const fillSection = descriptor.sections.find((section) => section.id === "fill");
+    expect(fillSection?.properties.find((property) => property.kind === "fillMode")).toMatchObject({ value: "none" });
+  });
+
   it("detects gradient fill mode and shading subtype", () => {
     const source = String.raw`\begin{tikzpicture}
   \shade[top color=red,bottom color=blue] (0,0) rectangle (1,1);
@@ -877,7 +897,7 @@ describe("getInspectorDescriptor – path controls", () => {
     if (!fillShading || fillShading.kind !== "fillShading") {
       throw new Error("Expected fill shading property");
     }
-    expect(fillMode.value).toBe("gradient");
+    expect(fillMode.value).toBe("linear-gradient");
     expect(fillShading.value).toBe("axis");
     expect(fillSection.properties.some((property) => property.id === "fill-axis-top-color")).toBe(true);
     expect(fillSection.properties.some((property) => property.id === "fill-axis-bottom-color")).toBe(true);
@@ -1161,7 +1181,7 @@ describe("getInspectorDescriptor – path controls", () => {
         source: String.raw`\begin{tikzpicture}
   \shade[lower left=red,upper right=blue] (0,0) rectangle (1,1);
 \end{tikzpicture}`,
-        mode: "gradient",
+        mode: "linear-gradient",
         shading: "custom",
         pattern: "dots"
       }
@@ -1210,15 +1230,25 @@ describe("getInspectorDescriptor – path controls", () => {
     expect(toSolid[0]?.clearKeys).toContain("pattern");
     expect(toSolid[0]?.clearKeys).toContain("shade");
 
-    const toGradient = buildFillModeSetPropertyMutations("gradient", {
+    const toLinearGradient = buildFillModeSetPropertyMutations("linear-gradient", {
       fillColor: "green",
       patternColor: "red",
       shading: "custom",
       pattern: "grid"
     });
-    expect(toGradient.map((mutation) => mutation.key)).toEqual(["shade", "shading"]);
-    expect(toGradient[1]?.value).toBe("axis");
-    expect(toGradient[0]?.clearKeys).toContain("pattern");
+    expect(toLinearGradient.map((mutation) => mutation.key)).toEqual(["shade", "shading"]);
+    expect(toLinearGradient[1]?.value).toBe("axis");
+    expect(toLinearGradient[0]?.clearKeys).toContain("pattern");
+
+    const toRadialGradient = buildFillModeSetPropertyMutations("radial-gradient", {
+      fillColor: "green",
+      patternColor: "red",
+      shading: "axis",
+      pattern: "grid"
+    });
+    expect(toRadialGradient.map((mutation) => mutation.key)).toEqual(["shade", "shading"]);
+    expect(toRadialGradient[1]?.value).toBe("radial");
+    expect(toRadialGradient[0]?.clearKeys).toContain("pattern");
 
     const toPattern = buildFillModeSetPropertyMutations("pattern", {
       fillColor: "green",

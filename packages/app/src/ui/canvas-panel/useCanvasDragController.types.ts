@@ -1,4 +1,4 @@
-import type { EditAction } from "tikz-editor/edit/actions";
+import type { FreehandPointerSample } from "./freehand-tool";
 import type { SnapLine } from "tikz-editor/edit/snapping";
 import type { EditHandle, NodeAnchorTarget, SceneElement } from "tikz-editor/semantic/types";
 import type { SvgViewBox } from "tikz-editor/svg/index";
@@ -8,7 +8,7 @@ import type { MatrixCellAnchorHint } from "./endpoint-anchor-snap";
 import type { ResizeFrame } from "./resize-frames";
 import type { PathToolGestureSegment } from "./path-tool";
 import type {
-  ApplyActionFeedback,
+  ApplyActionWithFeedbackFn,
   DragState,
   DragTooltipState,
   GridResizeSnapConfig,
@@ -22,7 +22,7 @@ import type { WorldPoint } from "../coords/types";
 import type { EditorAction } from "../../store/types";
 
 export type UseCanvasDragControllerParams = {
-  applyActionWithFeedback: (action: EditAction, mergeKey?: string, sourceOverride?: string) => ApplyActionFeedback;
+  applyActionWithFeedback: ApplyActionWithFeedbackFn;
   dispatch: (action: EditorAction) => void;
   dispatchCanvasTransform: (transform: { translateX: number; translateY: number; scale: number }) => void;
   logSnapDebug: (input: SnapDebugLogInput) => void;
@@ -49,7 +49,7 @@ export type UseCanvasDragControllerParams = {
   setBezierBendDraft: (draft: Extract<DragState, { kind: "tool-bezier-bend" }> | null) => void;
   setPathSegmentDraft: (draft: Extract<DragState, { kind: "tool-path-segment" }> | null) => void;
   commitPathToolSegment: (segment: PathToolGestureSegment) => void;
-  appendFreehandSamplePoint: (point: WorldPoint) => WorldPoint[] | null;
+  appendFreehandSamplePoint: (point: WorldPoint, sensor?: FreehandPointerSample) => WorldPoint[] | null;
   finalizeFreehandDraft: (overridePoints?: WorldPoint[]) => void;
   setPendingBezier: (pending: PendingBezier | null) => void;
   setToolCursorWorld: (point: WorldPoint | null) => void;

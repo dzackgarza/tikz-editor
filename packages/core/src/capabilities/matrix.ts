@@ -81,6 +81,9 @@ export const capabilityMatrix: CapabilityMatrix = {
     edit: "partial",
     fixtures: ["option_styles"]
   },
+  transform_slant: {
+    parser: "stable", semantic: "stable", svg: "stable", edit: "partial", fixtures: ["transform_slant"]
+  },
   transform_cm: {
     parser: "stable",
     semantic: "stable",

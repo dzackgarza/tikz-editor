@@ -11,7 +11,6 @@ import { computeSourceFingerprint } from "../packages/core/src/utils/source-fing
 import { PT_PER_CM } from "../packages/core/src/edit/format.js";
 import { wp } from "./coords-helpers.js";
 
-// Helper to dispatch a sequence of actions
 function applyActions(actions: EditorAction[], initial?: EditorState): EditorState {
   let state = initial ?? makeInitialState();
   for (const action of actions) {
@@ -98,7 +97,6 @@ function applySourcePatches(
   return output;
 }
 
-// ── CODE_EDITED ────────────────────────────────────────────────────────────────
 
 describe("editorReducer – CODE_EDITED", () => {
   it("updates source when it changes", () => {
@@ -110,28 +108,25 @@ describe("editorReducer – CODE_EDITED", () => {
     const initial = makeInitialState();
     const withHistory: EditorState = {
       ...initial,
-      history: [
-        {
-          kind: "move",
-          label: "Moved element",
-          backward: [],
-          forward: [],
-          sourceBefore: "before",
-          sourceAfter: "after"
-        }
-      ],
-      historyIndex: 0
+      lastStep: {
+        kind: "move",
+        label: "Moved element",
+        backward: [],
+        forward: [],
+        sourceBefore: "before",
+        sourceAfter: "after"
+      },
+      historyStep: 1
     };
 
     const next = editorReducer(withHistory, { type: "CODE_EDITED", source: "typed source" });
-    expect(next.history).toEqual([]);
-    expect(next.historyIndex).toBe(-1);
+    expect(next.lastStep).toBeNull();
   });
 
   it("is a no-op when source is unchanged", () => {
     const initial = makeInitialState();
     const next = editorReducer(initial, { type: "CODE_EDITED", source: DEFAULT_SOURCE });
-    expect(next).toBe(initial); // same reference = no change
+    expect(next).toBe(initial);
   });
 
   it("records changed source ids and patches while source scrubbing is active", () => {
@@ -171,7 +166,6 @@ describe("editorReducer – CODE_EDITED", () => {
   });
 });
 
-// ── COMPUTE_REQUESTED / SNAPSHOT_READY ────────────────────────────────────────
 
 describe("editorReducer – compute lifecycle", () => {
   it("COMPUTE_REQUESTED stores the pending request id", () => {
@@ -198,11 +192,11 @@ describe("editorReducer – compute lifecycle", () => {
     const snap = makeEmptySnapshot("stale");
     const after = editorReducer(stale, {
       type: "SNAPSHOT_READY",
-      requestId: "req-1",  // wrong id
+      requestId: "req-1",
       snapshot: snap
     });
-    expect(after.pendingRequestId).toBe("req-2"); // unchanged
-    expect(after.snapshot.source).toBe(DEFAULT_SOURCE); // unchanged
+    expect(after.pendingRequestId).toBe("req-2");
+    expect(after.snapshot.source).toBe(DEFAULT_SOURCE);
   });
 
   it("auto-selects the first figure on first compute and clears active figure if it disappears", () => {
@@ -340,75 +334,6 @@ describe("editorReducer – compute lifecycle", () => {
   });
 });
 
-// ── UNDO / REDO ────────────────────────────────────────────────────────────────
-
-describe("editorReducer – UNDO / REDO", () => {
-  it("UNDO is a no-op when history is empty", () => {
-    const initial = makeInitialState();
-    const after = editorReducer(initial, { type: "UNDO" });
-    expect(after).toBe(initial);
-  });
-
-  it("REDO is a no-op when at the end of history", () => {
-    const initial = makeInitialState();
-    const after = editorReducer(initial, { type: "REDO" });
-    expect(after).toBe(initial);
-  });
-
-  it("increments sourceRevision for undo and redo source changes", () => {
-    const { state: initial, handle } = makeStateWithHandle();
-    const edited = editorReducer(initial, {
-      type: "APPLY_EDIT_ACTION",
-      action: {
-        kind: "moveHandle",
-        handleId: handle.id,
-        newWorld: wp(cm(5), cm(6))
-      }
-    });
-
-    expect(edited.sourceRevision).toBe(1);
-
-    const undone = editorReducer(edited, { type: "UNDO" });
-    expect(undone.sourceRevision).toBe(2);
-
-    const redone = editorReducer(undone, { type: "REDO" });
-    expect(redone.sourceRevision).toBe(3);
-  });
-
-  it("restores WYSIWYG selections across undo and redo", () => {
-    const initial: EditorState = {
-      ...makeInitialState(),
-      source: "before",
-      selectedElementIds: new Set(["path:0"]),
-      snapshot: { ...makeEmptySnapshot("before"), source: "before" }
-    };
-
-    const edited = editorReducer(initial, {
-      type: "APPLY_EDIT_ACTION",
-      action: {
-        kind: "duplicateElements",
-        elementIds: ["path:0"]
-      },
-      precomputedResult: {
-        kind: "success",
-        newSource: "after",
-        patches: [],
-        selectedSourceIds: ["path:2"]
-      }
-    });
-    expect(edited.selectedElementIds).toEqual(new Set(["path:2"]));
-
-    const undone = editorReducer(edited, { type: "UNDO" });
-    expect(undone.source).toBe("before");
-    expect(undone.selectedElementIds).toEqual(new Set(["path:0"]));
-
-    const redone = editorReducer(undone, { type: "REDO" });
-    expect(redone.source).toBe("after");
-    expect(redone.selectedElementIds).toEqual(new Set(["path:2"]));
-  });
-});
-
-// ── APPLY_EDIT_ACTION ──────────────────────────────────────────────────────────
 
 describe("editorReducer – APPLY_EDIT_ACTION", () => {
   it("applies a successful edit action and pushes history", () => {
@@ -424,11 +349,10 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
     });
 
     expect(next.source).toBe("\\draw (5,6) -- (3,4);");
-    expect(next.history).toHaveLength(1);
-    expect(next.historyIndex).toBe(0);
-    expect(next.history[0]?.kind).toBe("move-handle");
-    expect(next.history[0]?.sourceBefore).toBe("\\draw (1,2) -- (3,4);");
-    expect(next.history[0]?.sourceAfter).toBe("\\draw (5,6) -- (3,4);");
+    expect(next.historyStep).toBe(1);
+    expect(next.lastStep?.kind).toBe("move-handle");
+    expect(next.lastStep?.sourceBefore).toBe("\\draw (1,2) -- (3,4);");
+    expect(next.lastStep?.sourceAfter).toBe("\\draw (5,6) -- (3,4);");
   });
 
   it("coalesces drag updates that share the same history merge key", () => {
@@ -470,10 +394,9 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
       historyMergeKey: mergeKey
     });
 
-    expect(second.history).toHaveLength(1);
-    expect(second.historyIndex).toBe(0);
-    expect(second.history[0]?.sourceBefore).toBe("\\draw (1,2) -- (3,4);");
-    expect(second.history[0]?.sourceAfter).toBe("\\draw (7,8) -- (3,4);");
+    expect(second.historyStep).toBe(1);
+    expect(second.lastStep?.sourceBefore).toBe("\\draw (1,2) -- (3,4);");
+    expect(second.lastStep?.sourceAfter).toBe("\\draw (7,8) -- (3,4);");
   });
 
   it("surfaces a warning for unsupported edit actions", () => {
@@ -522,8 +445,8 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
     });
 
     expect(next.source).toBe("\\draw (5,6) -- (3,4);");
-    expect(next.history).toHaveLength(1);
-    expect(next.history[0]?.kind).toBe("move-handle");
+    expect(next.historyStep).toBe(1);
+    expect(next.lastStep?.kind).toBe("move-handle");
     expect(next.lastEditChangedSourceIds).toEqual(["elem-1"]);
   });
 
@@ -627,9 +550,9 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
       }
     });
 
-    expect(next.history).toHaveLength(1);
-    expect(next.history[0]?.kind).toBe("reorder");
-    expect(next.history[0]?.label).toBe("Reordered elements");
+    expect(next.historyStep).toBe(1);
+    expect(next.lastStep?.kind).toBe("reorder");
+    expect(next.lastStep?.label).toBe("Reordered elements");
   });
 
   it("records align actions with align history kind and label", () => {
@@ -652,9 +575,9 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
       }
     });
 
-    expect(next.history).toHaveLength(1);
-    expect(next.history[0]?.kind).toBe("align");
-    expect(next.history[0]?.label).toBe("Aligned elements");
+    expect(next.historyStep).toBe(1);
+    expect(next.lastStep?.kind).toBe("align");
+    expect(next.lastStep?.label).toBe("Aligned elements");
   });
 
   it("records distribute actions with distribute history kind and label", () => {
@@ -678,9 +601,9 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
       }
     });
 
-    expect(next.history).toHaveLength(1);
-    expect(next.history[0]?.kind).toBe("distribute");
-    expect(next.history[0]?.label).toBe("Distributed elements");
+    expect(next.historyStep).toBe(1);
+    expect(next.lastStep?.kind).toBe("distribute");
+    expect(next.lastStep?.label).toBe("Distributed elements");
   });
 
   it("records resize actions with resize history kind and updates source", () => {
@@ -706,9 +629,9 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
     expect(next.source).not.toBe(source);
     expect(next.source).toContain("minimum width=");
     expect(next.source).toContain("minimum height=");
-    expect(next.history).toHaveLength(1);
-    expect(next.history[0]?.kind).toBe("resize");
-    expect(next.history[0]?.label).toBe("Resized element");
+    expect(next.historyStep).toBe(1);
+    expect(next.lastStep?.kind).toBe("resize");
+    expect(next.lastStep?.label).toBe("Resized element");
   });
 
   it("increments sourceRevision for successful edit actions, including transient previews", () => {
@@ -789,7 +712,6 @@ describe("editorReducer – APPLY_EDIT_ACTION", () => {
   });
 });
 
-// ── SELECT / CLEAR_SELECTION ───────────────────────────────────────────────────
 
 describe("editorReducer – selection", () => {
   it("SELECT sets the selected id (non-additive)", () => {
@@ -852,7 +774,6 @@ describe("editorReducer – selection", () => {
 
 });
 
-// ── SET_TOOL_MODE ──────────────────────────────────────────────────────────────
 
 describe("editorReducer – SET_TOOL_MODE", () => {
   it("updates tool mode", () => {
@@ -862,30 +783,8 @@ describe("editorReducer – SET_TOOL_MODE", () => {
 
   it("is a no-op when mode is unchanged", () => {
     const initial = makeInitialState();
-    expect(initial.toolMode).toBe("select");
-    const after = editorReducer(initial, { type: "SET_TOOL_MODE", mode: "select" });
-    expect(after).toBe(initial);
-  });
-});
-
-describe("editorReducer – SET_FREEHAND_SMOOTHING", () => {
-  it("updates freehand smoothing value", () => {
-    const state = applyActions([{ type: "SET_FREEHAND_SMOOTHING", value: 20 }]);
-    expect(state.freehandSmoothingPx).toBe(20);
-  });
-
-  it("clamps smoothing value to supported bounds", () => {
-    const low = applyActions([{ type: "SET_FREEHAND_SMOOTHING", value: -5 }]);
-    expect(low.freehandSmoothingPx).toBe(4);
-
-    const high = applyActions([{ type: "SET_FREEHAND_SMOOTHING", value: 999 }], low);
-    expect(high.freehandSmoothingPx).toBe(32);
-  });
-
-  it("is a no-op when smoothing value is unchanged", () => {
-    const initial = makeInitialState();
-    expect(initial.freehandSmoothingPx).toBe(16);
-    const after = editorReducer(initial, { type: "SET_FREEHAND_SMOOTHING", value: 16 });
+    expect(initial.toolMode).toBe("addFreehand");
+    const after = editorReducer(initial, { type: "SET_TOOL_MODE", mode: "addFreehand" });
     expect(after).toBe(initial);
   });
 });
@@ -926,7 +825,6 @@ describe("editorReducer – SET_ADD_MATRIX_PRESET", () => {
   });
 });
 
-// ── SET_CANVAS_TRANSFORM ───────────────────────────────────────────────────────
 
 describe("editorReducer – SET_CANVAS_TRANSFORM", () => {
   it("updates canvas transform", () => {
@@ -957,7 +855,6 @@ describe("editorReducer – SET_HOVERED_ELEMENT", () => {
   });
 });
 
-// ── Layout ────────────────────────────────────────────────────────────────────
 
 describe("editorReducer – layout", () => {
   it("initial layout flags match dock defaults", () => {
@@ -1014,7 +911,6 @@ describe("editorReducer – layout", () => {
     const initial = makeInitialState();
     expect(initial.showGrid).toBe(true);
     expect(initial.showTransparencyGrid).toBe(false);
-    expect(initial.snapModes).toEqual({ grid: true, guides: true, points: true, gaps: true });
     expect(initial.showRulers).toBe(true);
     expect(initial.showGuides).toBe(true);
     expect(initial.showDocumentBounds).toBe(true);
@@ -1039,7 +935,6 @@ describe("editorReducer – layout", () => {
     expect(afterGuides.showRulers).toBe(false);
     expect(afterGuides.showGuides).toBe(false);
     expect(afterGuides.showDocumentBounds).toBe(true);
-    expect(afterGuides.snapModes).toEqual({ grid: true, guides: true, points: true, gaps: true });
 
     const afterTransparencyGrid = editorReducer(afterGuides, { type: "TOGGLE_CANVAS_AID", aid: "transparencyGrid" });
     expect(afterTransparencyGrid.showTransparencyGrid).toBe(true);
@@ -1050,37 +945,14 @@ describe("editorReducer – layout", () => {
     expect(afterDocumentBounds.showDocumentBounds).toBe(false);
   });
 
-  it("TOGGLE_SNAP_MODE toggles each snapping mode independently", () => {
-    const initial = makeInitialState();
-    expect(initial.showGrid).toBe(true);
-    expect(initial.snapModes).toEqual({ grid: true, guides: true, points: true, gaps: true });
-
-    const hiddenGrid = editorReducer(initial, { type: "TOGGLE_CANVAS_AID", aid: "grid" });
-    expect(hiddenGrid.showGrid).toBe(false);
-    expect(hiddenGrid.snapModes).toEqual({ grid: true, guides: true, points: true, gaps: true });
-
-    const snapOff = editorReducer(hiddenGrid, { type: "TOGGLE_SNAP_MODE", mode: "grid" });
-    expect(snapOff.showGrid).toBe(false);
-    expect(snapOff.snapModes).toEqual({ grid: false, guides: true, points: true, gaps: true });
-
-    const guidesOff = editorReducer(snapOff, { type: "TOGGLE_SNAP_MODE", mode: "guides" });
-    expect(guidesOff.snapModes).toEqual({ grid: false, guides: false, points: true, gaps: true });
-
-    const pointsOff = editorReducer(guidesOff, { type: "TOGGLE_SNAP_MODE", mode: "points" });
-    expect(pointsOff.snapModes).toEqual({ grid: false, guides: false, points: false, gaps: true });
-
-    const gapsOff = editorReducer(pointsOff, { type: "TOGGLE_SNAP_MODE", mode: "gaps" });
-    expect(gapsOff.snapModes).toEqual({ grid: false, guides: false, points: false, gaps: false });
-  });
-
   it("REQUEST_FIT_TO_CONTENT increments request token", () => {
     const initial = makeInitialState();
     expect(initial.fitToContentRequestToken).toBe(0);
-    expect(initial.fitToContentModeActive).toBe(true);
+    expect(initial.fitToContentModeActive).toBe(false);
 
     const next = editorReducer(initial, { type: "REQUEST_FIT_TO_CONTENT" });
     expect(next.fitToContentRequestToken).toBe(1);
-    expect(next.fitToContentModeActive).toBe(true);
+    expect(next.fitToContentModeActive).toBe(false);
 
     const next2 = editorReducer(next, { type: "REQUEST_FIT_TO_CONTENT" });
     expect(next2.fitToContentRequestToken).toBe(2);
@@ -1101,28 +973,9 @@ describe("editorReducer – layout", () => {
     expect(enabled.fitToContentRequestToken).toBe(initial.fitToContentRequestToken);
   });
 
-  it("SET_CANVAS_STATUS_HINT updates transient canvas guidance", () => {
-    const initial = makeInitialState();
-    expect(initial.canvasStatusHint).toBeNull();
 
-    const hinted = editorReducer(initial, {
-      type: "SET_CANVAS_STATUS_HINT",
-      hint: "Double-click path to add a point."
-    });
-    expect(hinted.canvasStatusHint).toBe("Double-click path to add a point.");
-
-    const hintedAgain = editorReducer(hinted, {
-      type: "SET_CANVAS_STATUS_HINT",
-      hint: "Double-click path to add a point."
-    });
-    expect(hintedAgain).toBe(hinted);
-
-    const cleared = editorReducer(hinted, { type: "SET_CANVAS_STATUS_HINT", hint: null });
-    expect(cleared.canvasStatusHint).toBeNull();
-  });
 });
 
-// ── TOGGLE_DEV_PANEL ──────────────────────────────────────────────────────────
 
 describe("editorReducer – TOGGLE_DEV_PANEL", () => {
   it("toggles dev panel visibility", () => {
@@ -1255,7 +1108,7 @@ describe("editorReducer – branch edge cases", () => {
           }]
         }
       });
-      expect(state.history[state.historyIndex]?.kind).toBe(expectedHistoryKind);
+      expect(state.lastStep?.kind).toBe(expectedHistoryKind);
     }
 
     const cleanupNoop = editorReducer(state, {
@@ -1356,10 +1209,10 @@ describe("editorReducer – assistant integration", () => {
       historyMergeKey: "assistant-turn:doc"
     });
 
-    expect(second.history).toHaveLength(1);
-    expect(second.history[0]?.label).toBe("AI assistant edit");
-    expect(second.history[0]?.sourceBefore).toBe(DEFAULT_SOURCE);
-    expect(second.history[0]?.sourceAfter).toBe("\\draw (3,3)--(4,4);");
+    expect(second.historyStep).toBe(1);
+    expect(second.lastStep?.label).toBe("AI assistant edit");
+    expect(second.lastStep?.sourceBefore).toBe(DEFAULT_SOURCE);
+    expect(second.lastStep?.sourceAfter).toBe("\\draw (3,3)--(4,4);");
   });
 
   it("blocks direct user edits while the assistant lock is active", () => {

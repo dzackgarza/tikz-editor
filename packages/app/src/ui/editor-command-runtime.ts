@@ -5,13 +5,14 @@ import { resolvePropertyTarget } from "tikz-editor/edit/property-target";
 import type { EditAnalysisView } from "tikz-editor/edit/analysis";
 import type { EmitSvgResult } from "tikz-editor/svg/index";
 import type { SessionSnapshot } from "../compute";
+import { requestRedo, requestUndo } from "../document-history";
 import { getSharedEditAnalysisView } from "../edit-analysis-manager";
 import { getActiveEditorPlatform } from "../platform/current";
 import type { AppSettings } from "../settings/types";
 import { useSettingsStore } from "../settings/useSettingsStore";
 import { buildSnapshotEditSourceFingerprint } from "../source-identity";
 import { useEditorStore } from "../store/store";
-import type { DocumentFileRef, EditorAction, SnapModes, ToolMode } from "../store/types";
+import type { DocumentFileRef, EditorAction, ToolMode } from "../store/types";
 import { getToolCapabilityStatus } from "./capabilities";
 import { resolveEquationNodeTargetFromSelection, type EquationNodeTarget } from "./equation-utils";
 import {
@@ -92,17 +93,18 @@ type RuntimeInput = {
   toolMode: ToolMode;
   selectedElementIds: ReadonlySet<string>;
   activeHandleId: string | null;
-  historyIndex: number;
-  historyLength: number;
   activeDocumentId: string;
   tabCount: number;
   dirty: boolean;
   fileRef: DocumentFileRef | null;
-  fitToContentModeActive: boolean;
   showGrid: boolean;
   showTransparencyGrid: boolean;
-  snapModes: SnapModes;
+  snapping: boolean;
+  snapObjects: boolean;
+  snapAlignment: boolean;
   snapHapticsEnabled: boolean;
+  latticeLock: boolean;
+  constrainGeometry: boolean;
   showRulers: boolean;
   showGuides: boolean;
   showDocumentBounds: boolean;
@@ -129,6 +131,7 @@ type RuntimeInput = {
   onAddNodeAdornment?: (kind: "label" | "pin") => void;
   onPositionNodeRelativeTo?: () => void;
   onConvertNodePositionToAbsolute?: () => void;
+  onSimplifySelectedPath?: () => void;
   onShowCompiledPicture?: () => void;
   onOpenSettings?: () => void;
   onFocusAssistant?: () => void;
@@ -147,6 +150,19 @@ export type EditorCommandRuntime = {
   runCommand: (commandId: AppMenuCommandId, origin: CommandOrigin) => boolean;
 };
 
+const CANVAS_COMMAND_IDS = [
+  APP_MENU_COMMAND_IDS.ADD_LABEL, APP_MENU_COMMAND_IDS.ADD_PIN,
+  APP_MENU_COMMAND_IDS.NODE_POSITION_RELATIVE_TO, APP_MENU_COMMAND_IDS.NODE_CONVERT_TO_ABSOLUTE,
+  APP_MENU_COMMAND_IDS.PATH_SIMPLIFY
+] as const;
+export type CanvasCommandId = (typeof CANVAS_COMMAND_IDS)[number];
+export type CanvasCommandHandle = {
+  runCommand: (id: CanvasCommandId, origin: CommandOrigin) => boolean;
+};
+export function isCanvasCommandId(id: AppMenuCommandId): id is CanvasCommandId {
+  return CANVAS_COMMAND_IDS.some(command => command === id);
+}
+
 const PGF_TIKZ_MANUAL_URL = "https://tikz.dev";
 const GITHUB_REPOSITORY_URL = "https://github.com/DominikPeters/tikz-editor";
 const GITHUB_ISSUES_URL = "https://github.com/DominikPeters/tikz-editor/issues";
@@ -161,17 +177,18 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
     toolMode,
     selectedElementIds,
     activeHandleId,
-    historyIndex,
-    historyLength,
     activeDocumentId,
     tabCount,
     dirty,
     fileRef,
-    fitToContentModeActive,
     showGrid,
     showTransparencyGrid,
-    snapModes,
+    snapping,
+    snapObjects,
+    snapAlignment,
     snapHapticsEnabled,
+    latticeLock,
+    constrainGeometry,
     showRulers,
     showGuides,
     showDocumentBounds,
@@ -198,6 +215,7 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
     onAddNodeAdornment,
     onPositionNodeRelativeTo,
     onConvertNodePositionToAbsolute,
+    onSimplifySelectedPath,
     onShowCompiledPicture,
     onOpenSettings,
     onFocusAssistant,
@@ -236,8 +254,6 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
   };
 
   const availability = actionAvailability(commandContext);
-  const canUndo = historyIndex >= 0;
-  const canRedo = historyIndex < historyLength - 1;
   const canExport = snapshot.svg != null;
   const canOpen = typeof getActiveEditorPlatform().files?.openText === "function";
   const canOpenBinary = typeof getActiveEditorPlatform().files?.openBinary === "function";
@@ -550,12 +566,12 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
       run: runPngExport
     },
     [APP_MENU_COMMAND_IDS.UNDO]: {
-      enabled: canUndo,
-      run: () => { dispatch({ type: "UNDO" }); }
+      enabled: true,
+      run: requestUndo
     },
     [APP_MENU_COMMAND_IDS.REDO]: {
-      enabled: canRedo,
-      run: () => { dispatch({ type: "REDO" }); }
+      enabled: true,
+      run: requestRedo
     },
     [APP_MENU_COMMAND_IDS.FORMAT_TIKZ]: {
       enabled: showSourcePanel,
@@ -799,6 +815,10 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
         splitSelectedPath(commandContext);
       }
     },
+    [APP_MENU_COMMAND_IDS.PATH_SIMPLIFY]: {
+      enabled: onSimplifySelectedPath != null,
+      run: () => onSimplifySelectedPath?.()
+    },
     [APP_MENU_COMMAND_IDS.PATH_JOIN]: {
       enabled: availability["path-join"].enabled,
       run: () => {
@@ -841,6 +861,14 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
         setSelectedPathPointKind(commandContext, "smooth");
       }
     },
+    [APP_MENU_COMMAND_IDS.TOOL_SELECT]: insertBinding("select"),
+    [APP_MENU_COMMAND_IDS.TOOL_LASSO]: insertBinding("lasso"),
+    [APP_MENU_COMMAND_IDS.TOOL_ERASER]: insertBinding("erase"),
+    [APP_MENU_COMMAND_IDS.TOOL_MAGNIFY]: insertBinding("magnify"),
+    [APP_MENU_COMMAND_IDS.TOOL_BUCKET]: insertBinding("addBucket"),
+    [APP_MENU_COMMAND_IDS.INSERT_ARC]: insertBinding("addArc"),
+    [APP_MENU_COMMAND_IDS.INSERT_POINT]: insertBinding("addPoint"),
+    [APP_MENU_COMMAND_IDS.INSERT_IMAGE]: insertBinding("addImage"),
     [APP_MENU_COMMAND_IDS.INSERT_NODE]: insertBinding("addNode"),
     [APP_MENU_COMMAND_IDS.INSERT_MATRIX]: insertBinding("addMatrix"),
     [APP_MENU_COMMAND_IDS.INSERT_SHAPE]: insertBinding("addShape"),
@@ -882,14 +910,15 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
       enabled: nodePositioningAction === "convert-absolute" && onConvertNodePositionToAbsolute != null,
       run: () => onConvertNodePositionToAbsolute?.()
     },
+    [APP_MENU_COMMAND_IDS.SELECT_ALL]: {
+      enabled: (snapshot.scene?.elements.length ?? 0) > 0,
+      run: () => {
+        dispatch({ type: "SELECT_RANGE", ids: [...new Set((snapshot.scene?.elements ?? []).map((element) => element.sourceRef.sourceId))] });
+      }
+    },
     [APP_MENU_COMMAND_IDS.FIT_TO_CONTENT]: {
       enabled: snapshot.svg != null,
-      checked: fitToContentModeActive,
       run: () => {
-        if (fitToContentModeActive) {
-          dispatch({ type: "SET_FIT_TO_CONTENT_MODE", active: false });
-          return;
-        }
         dispatch({ type: "REQUEST_FIT_TO_CONTENT" });
       }
     },
@@ -911,30 +940,35 @@ export function createEditorCommandRuntime(input: RuntimeInput): EditorCommandRu
       checked: showTransparencyGrid,
       run: () => { dispatch({ type: "TOGGLE_CANVAS_AID", aid: "transparencyGrid" }); }
     },
-    [APP_MENU_COMMAND_IDS.TOGGLE_INFINITE_CANVAS]: {
+    [APP_MENU_COMMAND_IDS.TOGGLE_OUTPUT_BOUNDS]: {
       enabled: true,
-      checked: !showDocumentBounds,
+      checked: showDocumentBounds,
       run: () => { dispatch({ type: "TOGGLE_CANVAS_AID", aid: "documentBounds" }); }
     },
-    [APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GRID]: {
+    [APP_MENU_COMMAND_IDS.TOGGLE_SNAPPING]: {
       enabled: true,
-      checked: snapModes.grid,
-      run: () => { dispatch({ type: "TOGGLE_SNAP_MODE", mode: "grid" }); }
+      checked: snapping,
+      run: () => { updateCanvasSettings({ snapping: !snapping }); }
     },
-    [APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GUIDES]: {
-      enabled: true,
-      checked: snapModes.guides,
-      run: () => { dispatch({ type: "TOGGLE_SNAP_MODE", mode: "guides" }); }
+    [APP_MENU_COMMAND_IDS.TOGGLE_GEOMETRY_CONSTRAINT]: {
+      enabled: snapping,
+      checked: constrainGeometry,
+      run: () => { updateCanvasSettings({ constrainGeometry: !constrainGeometry }); }
     },
-    [APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_POINTS]: {
-      enabled: true,
-      checked: snapModes.points,
-      run: () => { dispatch({ type: "TOGGLE_SNAP_MODE", mode: "points" }); }
+    [APP_MENU_COMMAND_IDS.TOGGLE_LATTICE_LOCK]: {
+      enabled: snapping,
+      checked: latticeLock,
+      run: () => { updateCanvasSettings({ latticeLock: !latticeLock }); }
     },
-    [APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_GAPS]: {
-      enabled: true,
-      checked: snapModes.gaps,
-      run: () => { dispatch({ type: "TOGGLE_SNAP_MODE", mode: "gaps" }); }
+    [APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECTS]: {
+      enabled: snapping,
+      checked: snapObjects,
+      run: () => { updateCanvasSettings({ snapObjects: !snapObjects }); }
+    },
+    [APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT]: {
+      enabled: snapping,
+      checked: snapAlignment,
+      run: () => { updateCanvasSettings({ snapAlignment: !snapAlignment }); }
     },
     [APP_MENU_COMMAND_IDS.TOGGLE_SNAP_HAPTICS]: {
       enabled: isMacDesktop,
@@ -1098,6 +1132,7 @@ export function useEditorCommandRuntime(
     onAddNodeAdornment?: (kind: "label" | "pin") => void;
     onPositionNodeRelativeTo?: () => void;
     onConvertNodePositionToAbsolute?: () => void;
+    onSimplifySelectedPath?: () => void;
     onShowCompiledPicture?: () => void;
     onOpenSettings?: () => void;
     onFocusAssistant?: () => void;
@@ -1120,17 +1155,18 @@ export function useEditorCommandRuntime(
   const selectedElementIds = useEditorStore((s) => s.selectedElementIds);
   const activeHandleId = useEditorStore((s) => s.activeHandleId);
   const activeCanvasDragKind = useEditorStore((s) => s.activeCanvasDragKind);
-  const historyIndex = useEditorStore((s) => s.historyIndex);
-  const historyLength = useEditorStore((s) => s.history.length);
   const activeDocumentId = useEditorStore((s) => s.activeDocumentId);
   const tabCount = useEditorStore((s) => s.tabOrder.length);
   const dirty = useEditorStore((s) => s.documents[s.activeDocumentId]?.dirty ?? false);
   const fileRef = useEditorStore((s) => s.documents[s.activeDocumentId]?.fileRef ?? null);
-  const fitToContentModeActive = useEditorStore((s) => s.fitToContentModeActive);
   const showGrid = useEditorStore((s) => s.showGrid);
   const showTransparencyGrid = useEditorStore((s) => s.showTransparencyGrid);
-  const snapModes = useEditorStore((s) => s.snapModes);
+  const snapping = useSettingsStore((s) => s.settings.canvas.snapping);
+  const snapObjects = useSettingsStore((s) => s.settings.canvas.snapObjects);
+  const snapAlignment = useSettingsStore((s) => s.settings.canvas.snapAlignment);
   const snapHapticsEnabled = useSettingsStore((s) => s.settings.canvas.snapHapticsEnabled);
+  const latticeLock = useSettingsStore((s) => s.settings.canvas.latticeLock);
+  const constrainGeometry = useSettingsStore((s) => s.settings.canvas.constrainGeometry);
   const showRulers = useEditorStore((s) => s.showRulers);
   const showGuides = useEditorStore((s) => s.showGuides);
   const showDocumentBounds = useEditorStore((s) => s.showDocumentBounds);
@@ -1197,17 +1233,18 @@ export function useEditorCommandRuntime(
         toolMode,
         selectedElementIds: effectiveCommandInputs.selectedElementIds,
         activeHandleId: effectiveCommandInputs.activeHandleId,
-        historyIndex,
-        historyLength,
         activeDocumentId,
         tabCount,
         dirty,
         fileRef,
-        fitToContentModeActive,
         showGrid,
         showTransparencyGrid,
-        snapModes,
+        snapping,
+        snapObjects,
+        snapAlignment,
         snapHapticsEnabled,
+        latticeLock,
+        constrainGeometry,
         showRulers,
         showGuides,
         showDocumentBounds,
@@ -1234,6 +1271,7 @@ export function useEditorCommandRuntime(
         onAddNodeAdornment: options.onAddNodeAdornment,
         onPositionNodeRelativeTo: options.onPositionNodeRelativeTo,
         onConvertNodePositionToAbsolute: options.onConvertNodePositionToAbsolute,
+        onSimplifySelectedPath: options.onSimplifySelectedPath,
         onShowCompiledPicture: options.onShowCompiledPicture,
         onOpenSettings: options.onOpenSettings,
         onCheckForUpdates: options.onCheckForUpdates,
@@ -1250,17 +1288,18 @@ export function useEditorCommandRuntime(
       editAnalysisView,
       effectiveCommandInputs,
       toolMode,
-      historyIndex,
-      historyLength,
       activeDocumentId,
       tabCount,
       dirty,
       fileRef,
-      fitToContentModeActive,
       showGrid,
       showTransparencyGrid,
-      snapModes,
+      snapping,
+      snapObjects,
+      snapAlignment,
       snapHapticsEnabled,
+      latticeLock,
+      constrainGeometry,
       showRulers,
       showGuides,
       showDocumentBounds,
@@ -1287,6 +1326,7 @@ export function useEditorCommandRuntime(
       options.onAddNodeAdornment,
       options.onPositionNodeRelativeTo,
       options.onConvertNodePositionToAbsolute,
+      options.onSimplifySelectedPath,
       options.onShowCompiledPicture,
       options.onOpenSettings,
       options.onCheckForUpdates,

@@ -291,7 +291,7 @@ describe("getInspectorDescriptor – nodes", () => {
       source: String.raw`\begin{tikzpicture}
   \node[draw] at (1,2) {node};
 \end{tikzpicture}`,
-      expectedValue: "black",
+      expectedValue: "rgba(0,0,0,1)",
       expectedSyntaxValue: null
     },
     {
@@ -299,7 +299,7 @@ describe("getInspectorDescriptor – nodes", () => {
       source: String.raw`\begin{tikzpicture}[every node/.style={draw=red}]
   \node at (1,2) {node};
 \end{tikzpicture}`,
-      expectedValue: "red",
+      expectedValue: "rgba(255,0,0,1)",
       expectedSyntaxValue: "red"
     },
     {
@@ -419,9 +419,9 @@ describe("getInspectorDescriptor – nodes", () => {
     });
     const sectionIds = descriptor.sections.map((section) => section.id);
 
-    expect(sectionIds.indexOf("node")).toBeLessThan(sectionIds.indexOf("stroke"));
     expect(sectionIds.indexOf("stroke")).toBeLessThan(sectionIds.indexOf("fill"));
-    expect(sectionIds.indexOf("fill")).toBeLessThan(sectionIds.indexOf("path"));
+    expect(sectionIds.indexOf("fill")).toBeLessThan(sectionIds.indexOf("node"));
+    expect(sectionIds.indexOf("node")).toBeLessThan(sectionIds.indexOf("path"));
   });
 
   it("keeps none as an override when inherited node draw would reappear", () => {

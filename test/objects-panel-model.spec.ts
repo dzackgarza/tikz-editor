@@ -4,9 +4,9 @@ import { evaluateSemantic } from "./semantic/helpers.js";
 import { buildObjectsPanelModel } from "../packages/app/src/ui/objects-panel/model";
 
 describe("objects panel model", () => {
-  it("derives names, hidden state, labels, and same-parent reorder metadata", () => {
+  it("derives names, labels, and same-parent reorder metadata", () => {
     const source = String.raw`\begin{tikzpicture}
-  \begin{scope}[transparent]
+  \begin{scope}
     \draw[name=box] (0,0) rectangle (1,1);
   \end{scope}
   \matrix[matrix of nodes] (m) {
@@ -26,7 +26,6 @@ describe("objects panel model", () => {
 
     const scope = model.byId.get("scope:0");
     expect(scope?.title).toBe("Scope");
-    expect(scope?.hidden).toBe(true);
     expect(scope?.selected).toBe(true);
     expect(scope?.childCount).toBe(1);
 
@@ -47,7 +46,7 @@ describe("objects panel model", () => {
 
   it("uses node item names and node item options for node rows", () => {
     const source = String.raw`\begin{tikzpicture}
-  \node[draw, transparent] (B) at (1.5, -0.5) {B};
+  \node[draw] (B) at (1.5, -0.5) {B};
 \end{tikzpicture}`;
     const analysisView = createEditAnalysisSession().ensure(source);
     const semantic = evaluateSemantic(source);
@@ -60,7 +59,6 @@ describe("objects panel model", () => {
     const node = model.byId.get("path:0");
     expect(node?.title).toBe("B");
     expect(node?.label).toBe("Node");
-    expect(node?.hidden).toBe(true);
     expect(node?.writeTargetId).not.toBe(node?.id);
   });
 

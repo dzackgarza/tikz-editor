@@ -1,12 +1,15 @@
 import {
+  RiAddLine,
+  RiArrowDownLine,
   RiArrowDownSLine,
   RiArrowRightSLine,
   RiBringForward,
-  RiBringToFront,
   RiEyeLine,
+  RiLockLine,
+  RiLockUnlockLine,
   RiEyeOffLine,
   RiSendBackward,
-  RiSendToBack
+  RiSettings3Line
 } from "@remixicon/react";
 import {
   useEffect,
@@ -19,13 +22,12 @@ import {
   type MouseEvent as ReactMouseEvent
 } from "react";
 import { getSharedEditAnalysisView } from "../../edit-analysis-manager";
+import { ownMarkedStatementIds } from "../../store/element-locks";
 import { useEditorStore } from "../../store/store";
 import { SidePanel } from "../SidePanel";
 import {
   actionAvailability,
-  groupSelection,
-  reorderSelection,
-  ungroupSelection
+  reorderSelection
 } from "../editor-commands";
 import { RenderedTooltip } from "../RenderedTooltip";
 import { buildObjectsPanelModel, type ObjectsPanelNode } from "./model";
@@ -44,7 +46,7 @@ type FlatRow = {
 };
 
 type ObjectsAction = {
-  id: "group" | "ungroup" | "sendToBack" | "sendBackward" | "bringForward" | "bringToFront";
+  id: "sendToBack" | "sendBackward" | "bringForward" | "bringToFront";
   label: string;
   enabled: boolean;
   reason?: string | null;
@@ -59,6 +61,8 @@ export function ObjectsPanel() {
   const sourceRevision = useEditorStore((s) => s.sourceRevision);
   const source = useEditorStore((s) => s.source);
   const snapshot = useEditorStore((s) => s.snapshot);
+  const document = useEditorStore((state) => state.documents[state.activeDocumentId]);
+  const lockedIds = useEditorStore((state) => state.lockedElementIds);
   const selectedIds = useEditorStore((s) => s.selectedElementIds);
   const dispatch = useEditorStore((s) => s.dispatch);
 
@@ -77,13 +81,58 @@ export function ObjectsPanel() {
     [analysisView, selectedIds, snapshot.scene]
   );
 
+  const hiddenIds = useEditorStore((state) => state.hiddenElementIds);
+  const ownLockedIds = useMemo(() => ownMarkedStatementIds(document, document.lockedStatements), [document]);
+  const ownHiddenIds = useMemo(() => ownMarkedStatementIds(document, document.hiddenStatements), [document]);
+
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState("");
   const [draggedIds, setDraggedIds] = useState<string[]>([]);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
+  const [layersOnly, setLayersOnly] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [menuNodeId, setMenuNodeId] = useState<string | null>(null);
+  const [menuSelectionIds, setMenuSelectionIds] = useState<string[]>([]);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const pendingSelectionRef = useRef<{ ids: string[]; at: number } | null>(null);
+  const pointerTypeRef = useRef<string>("mouse");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const settingsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!settingsOpen) {
+      return;
+    }
+    const closeOutside = (event: PointerEvent) => {
+      if (!settingsRef.current?.contains(event.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", closeOutside, true);
+    return () => window.removeEventListener("pointerdown", closeOutside, true);
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!menuNodeId) {
+      return;
+    }
+    const closeOutside = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuNodeId(null);
+      }
+    };
+    const closeKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuNodeId(null);
+    };
+    window.addEventListener("pointerdown", closeOutside, true);
+    window.addEventListener("keydown", closeKey);
+    return () => {
+      window.removeEventListener("pointerdown", closeOutside, true);
+      window.removeEventListener("keydown", closeKey);
+    };
+  }, [menuNodeId]);
 
   useEffect(() => {
     if (editingId) {
@@ -98,7 +147,11 @@ export function ObjectsPanel() {
     }
   }, [selectedIds]);
 
-  const rows = useMemo(() => flattenNodes(model.nodes, collapsedIds), [collapsedIds, model.nodes]);
+  const treeRows = useMemo(() => flattenNodes(model.nodes, collapsedIds), [collapsedIds, model.nodes]);
+  const rows = useMemo(
+    () => layersOnly ? treeRows.filter(({ node }) => node.isLayer) : treeRows,
+    [layersOnly, treeRows]
+  );
   const visibleIds = useMemo(() => rows.map(({ node }) => node.id), [rows]);
   const siblingOrder = useMemo(() => buildSiblingOrder(model.byId), [model.byId]);
   const commandContext = useMemo<Parameters<typeof actionAvailability>[0]>(
@@ -131,42 +184,10 @@ export function ObjectsPanel() {
     ]
   );
   const availability = useMemo(() => actionAvailability(commandContext), [commandContext]);
-  const groupActions = useMemo<readonly ObjectsAction[]>(() => [
-    {
-      id: "group",
-      label: "Group selection",
-      enabled: availability.group.enabled,
-      reason: availability.group.reason,
-      icon: ObjectsGroupIcon,
-      run: () => {
-        groupSelection(commandContext);
-      }
-    },
-    {
-      id: "ungroup",
-      label: "Ungroup selection",
-      enabled: availability.ungroup.enabled,
-      reason: availability.ungroup.reason,
-      icon: ObjectsUngroupIcon,
-      run: () => {
-        ungroupSelection(commandContext);
-      }
-    }
-  ], [availability.group.enabled, availability.group.reason, availability.ungroup.enabled, availability.ungroup.reason, commandContext]);
   const reorderActions = useMemo<readonly ObjectsAction[]>(() => [
     {
-      id: "sendToBack",
-      label: "Send to back",
-      enabled: availability["reorder-sendToBack"].enabled,
-      reason: availability["reorder-sendToBack"].reason,
-      icon: () => <RiSendToBack size={15} />,
-      run: () => {
-        reorderSelection(commandContext, "sendToBack");
-      }
-    },
-    {
       id: "sendBackward",
-      label: "Send backward",
+      label: "Lower one step",
       enabled: availability["reorder-sendBackward"].enabled,
       reason: availability["reorder-sendBackward"].reason,
       icon: () => <RiSendBackward size={15} />,
@@ -176,22 +197,12 @@ export function ObjectsPanel() {
     },
     {
       id: "bringForward",
-      label: "Bring forward",
+      label: "Raise one step",
       enabled: availability["reorder-bringForward"].enabled,
       reason: availability["reorder-bringForward"].reason,
       icon: () => <RiBringForward size={15} />,
       run: () => {
         reorderSelection(commandContext, "bringForward");
-      }
-    },
-    {
-      id: "bringToFront",
-      label: "Bring to front",
-      enabled: availability["reorder-bringToFront"].enabled,
-      reason: availability["reorder-bringToFront"].reason,
-      icon: () => <RiBringToFront size={15} />,
-      run: () => {
-        reorderSelection(commandContext, "bringToFront");
       }
     }
   ], [availability, commandContext]);
@@ -221,20 +232,24 @@ export function ObjectsPanel() {
     setEditingId(null);
   };
 
+  const openMenu = (node: ObjectsPanelNode, actionSelectionIds: readonly string[]) => {
+    setMenuSelectionIds([...actionSelectionIds]);
+    setMenuNodeId(node.id);
+  };
+
   const toggleVisibility = (node: ObjectsPanelNode) => {
-    if (!node.canToggleVisibility) {
-      return;
-    }
-    dispatch({
-      type: "APPLY_EDIT_ACTION",
-      action: {
-        kind: "setProperty",
-        elementId: node.writeTargetId,
-        level: "command",
-        key: "transparent",
-        value: node.hidden ? "" : "true"
-      }
-    });
+    dispatch({ type: "SET_STATEMENT_MARK", mark: "hidden", id: node.id, on: !hiddenIds.has(node.id) });
+  };
+
+  const applyAction = (action: Extract<Parameters<typeof dispatch>[0], { type: "APPLY_EDIT_ACTION" }>["action"]) => {
+    dispatch({ type: "APPLY_EDIT_ACTION", action });
+  };
+
+  const createLayer = () => {
+    const names = new Set(model.nodes.filter((node) => node.isLayer).map((node) => node.title));
+    let number = names.size + 1;
+    while (names.has(`Layer ${number}`)) number += 1;
+    applyAction({ kind: "addLayer", name: `Layer ${number}` });
   };
 
   const handleDrop = (targetNode: ObjectsPanelNode, placement: DropPlacement) => {
@@ -258,11 +273,45 @@ export function ObjectsPanel() {
     }
   };
 
+  const header = (
+    <div className={css.toolbar} role="toolbar" aria-label="Layers header">
+      <button type="button" className={css.iconButton} aria-label="New layer" onClick={createLayer}>
+        <RiAddLine size={18} />
+      </button>
+      <div className={css.settingsWrap} ref={settingsRef}>
+        <button
+          type="button"
+          className={css.iconButton}
+          aria-label="Layers settings"
+          aria-expanded={settingsOpen}
+          onClick={() => setSettingsOpen((open) => !open)}
+        >
+          <RiSettings3Line size={18} />
+        </button>
+        {settingsOpen ? (
+          <div className={css.settingsPopover} role="dialog" aria-label="Layers settings">
+            <label className={css.settingsOption}>
+              <input
+                type="checkbox"
+                checked={layersOnly}
+                onChange={(event) => setLayersOnly(event.target.checked)}
+              />
+              Only show layers
+            </label>
+          </div>
+        ) : null}
+      </div>
+      <div className={css.multiArrangeGroup} role="group" aria-label="Reorder selection actions">
+        {reorderActions.map((action) => renderActionButton(action))}
+      </div>
+    </div>
+  );
+
   if (rows.length === 0) {
     return (
-      <SidePanel className={css.panel}>
-        <SidePanel.Header>Objects</SidePanel.Header>
+      <SidePanel className={css.panel} data-testid="objects-panel">
         <SidePanel.Content className={css.content}>
+          {header}
           <div className={css.empty}>No scene objects in the current figure.</div>
         </SidePanel.Content>
       </SidePanel>
@@ -271,16 +320,8 @@ export function ObjectsPanel() {
 
   return (
     <SidePanel className={css.panel} data-testid="objects-panel">
-      <SidePanel.Header>Objects</SidePanel.Header>
       <SidePanel.Content className={css.content}>
-        <div className={css.toolbar}>
-          <div className={css.multiArrangeGroup} role="group" aria-label="Group selection actions">
-            {groupActions.map((action) => renderActionButton(action))}
-          </div>
-          <div className={css.multiArrangeGroup} role="group" aria-label="Reorder selection actions">
-            {reorderActions.map((action) => renderActionButton(action))}
-          </div>
-        </div>
+        {header}
         <div className={css.tree}>
           {rows.map(({ node, depth }) => {
             const isEditing = editingId === node.id;
@@ -294,7 +335,20 @@ export function ObjectsPanel() {
               <div
                 key={node.id}
                 className={rowClasses}
+                role={node.isLayer ? "group" : undefined}
+                aria-label={node.isLayer ? `${node.title} layer` : undefined}
+                data-objects-row={node.isLayer ? "layer" : "object"}
+                data-layer-name={node.isLayer ? node.title : undefined}
                 draggable={node.canDragReorder}
+                onPointerDown={(event) => {
+                  pointerTypeRef.current = event.pointerType;
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  pendingSelectionRef.current = null;
+                  openMenu(node, [...selectedIds]);
+                }}
                 onClick={(event) => {
                   if (event.shiftKey) {
                     const anchorId = resolveRangeAnchor(selectionAnchorId, visibleIds, selectedIds);
@@ -306,6 +360,19 @@ export function ObjectsPanel() {
                       return;
                     }
                   }
+                  const pointerType = pointerTypeRef.current;
+                  if (pointerType !== "mouse" && node.selected) {
+                    const pending = pendingSelectionRef.current;
+                    const actionSelectionIds =
+                      pending && Date.now() - pending.at < 2_000 ? pending.ids : [...selectedIds];
+                    pendingSelectionRef.current = null;
+                    openMenu(node, actionSelectionIds);
+                    return;
+                  }
+                  pendingSelectionRef.current =
+                    pointerType !== "mouse" && !node.selected
+                      ? { ids: [...selectedIds], at: Date.now() }
+                      : null;
                   dispatch({
                     type: "SELECT",
                     id: node.id,
@@ -341,22 +408,19 @@ export function ObjectsPanel() {
                 }}
                 onDrop={(event) => {
                   event.preventDefault();
-                  const placement = dropTarget?.id === node.id ? dropTarget.placement : resolvePlacement(event);
-                  handleDrop(node, placement);
+                  const placement = resolvePlacement(event);
+                  handleDrop(node, placement === "before" ? "after" : "before");
                   setDraggedIds([]);
                   setDropTarget(null);
                 }}
               >
-                <div className={css.treeCell} style={{ paddingLeft: depth * 16 }}>
+                {node.childCount > 0 && !layersOnly ? <div className={css.treeCell}>
                   <RenderedTooltip content={collapsedIds.has(node.id) ? `Expand ${node.title}` : `Collapse ${node.title}`}>
                     <button
                       type="button"
-                      className={node.childCount > 0 ? css.iconButton : [css.iconButton, css.iconButtonDisabled].join(" ")}
+                      className={css.iconButton}
                       onClick={(event) => {
                         event.stopPropagation();
-                        if (node.childCount === 0) {
-                          return;
-                        }
                         setCollapsedIds((current) => {
                           const next = new Set(current);
                           if (next.has(node.id)) {
@@ -369,30 +433,15 @@ export function ObjectsPanel() {
                       }}
                       aria-label={collapsedIds.has(node.id) ? `Expand ${node.title}` : `Collapse ${node.title}`}
                     >
-                      {node.childCount > 0 ? (
-                        collapsedIds.has(node.id) ? <RiArrowRightSLine size={16} /> : <RiArrowDownSLine size={16} />
-                      ) : null}
+                      {collapsedIds.has(node.id) ? <RiArrowRightSLine size={16} /> : <RiArrowDownSLine size={16} />}
                     </button>
                   </RenderedTooltip>
-                </div>
-                <RenderedTooltip content={node.hidden ? `Show ${node.title}` : `Hide ${node.title}`}>
-                  <button
-                    type="button"
-                    className={css.iconButton}
-                    onPointerDown={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      toggleVisibility(node);
-                    }}
-                    aria-label={node.hidden ? `Show ${node.title}` : `Hide ${node.title}`}
-                  >
-                    {node.hidden ? <RiEyeOffLine size={16} /> : <RiEyeLine size={16} />}
-                  </button>
-                </RenderedTooltip>
-                <div className={css.rowMain}>
+                </div> : <div className={css.treeCell} aria-hidden="true" />}
+                <div className={css.rowMain} style={{ paddingLeft: depth * 12 }}>
                   {isEditing ? (
                     <input
                       ref={inputRef}
+                      aria-label={node.isLayer ? "Layer name" : "Name"}
                       className={css.titleInput}
                       value={editingValue}
                       onChange={(event) => { setEditingValue(event.target.value); }}
@@ -410,20 +459,69 @@ export function ObjectsPanel() {
                     <button
                       type="button"
                       className={[css.title, css.titleButton].join(" ")}
+                      aria-label={node.isLayer ? `${node.title} layer` : node.title}
                       onDoubleClick={(event: ReactMouseEvent<HTMLButtonElement>) => {
                         event.stopPropagation();
+                        if (pointerTypeRef.current !== "mouse") return;
                         startRename(node);
                       }}
                     >
-                      {node.title}
+                      <span className={css.titleText}>{node.title}</span>
                       {node.title === node.label ? null : <span className={css.labelMeta}>{node.label}</span>}
                     </button>
                   )}
+                </div>
+                <div className={css.trailingActions}>
+                <RenderedTooltip content={hiddenIds.has(node.id) && !ownHiddenIds.has(node.id) ? "Show the parent layer to show this object" : hiddenIds.has(node.id) ? `Show ${node.title}` : `Hide ${node.title}`}>
+                  <button
+                    type="button"
+                    className={[css.iconButton, css.rowAffordance].join(" ")}
+                    data-row-affordance="visibility"
+                    onPointerDown={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      toggleVisibility(node);
+                    }}
+                    disabled={lockedIds.has(node.id) || (hiddenIds.has(node.id) && !ownHiddenIds.has(node.id))}
+                    aria-pressed={hiddenIds.has(node.id)}
+                    aria-label={`${hiddenIds.has(node.id) && !ownHiddenIds.has(node.id) ? "Hidden by parent layer:" : hiddenIds.has(node.id) ? "Show" : "Hide"} ${node.title}`}
+                  >
+                    {hiddenIds.has(node.id) ? <RiEyeOffLine size={16} /> : <RiEyeLine size={16} />}
+                  </button>
+                </RenderedTooltip>
+                <RenderedTooltip content={lockedIds.has(node.id) && !ownLockedIds.has(node.id) ? "Unlock the parent layer to edit this object" : lockedIds.has(node.id) ? `Unlock ${node.title}` : `Lock ${node.title}`}>
+                  <button type="button" className={[css.iconButton, css.rowAffordance].join(" ")} data-row-affordance="lock" aria-label={`${lockedIds.has(node.id) && !ownLockedIds.has(node.id) ? "Locked by parent layer:" : lockedIds.has(node.id) ? "Unlock" : "Lock"} ${node.title}`}
+                    title={lockedIds.has(node.id) && !ownLockedIds.has(node.id) ? "Unlock the parent layer to edit this object" : undefined}
+                    disabled={lockedIds.has(node.id) && !ownLockedIds.has(node.id)}
+                    aria-pressed={lockedIds.has(node.id)} onClick={(event) => { event.stopPropagation();
+                      dispatch({ type: "SET_STATEMENT_MARK", mark: "locked", id: node.id, on: !lockedIds.has(node.id) });
+                    }}>{lockedIds.has(node.id) ? <RiLockLine size={18} /> : <RiLockUnlockLine size={18} />}</button>
+                </RenderedTooltip>
                 </div>
               </div>
             );
           })}
         </div>
+        {menuNodeId ? (() => {
+          const node = model.byId.get(menuNodeId);
+          if (!node) return null;
+          const isLocked = lockedIds.has(node.id);
+          const isOwnLock = ownLockedIds.has(node.id);
+          const lockDisabled = isLocked && !isOwnLock;
+          const menuItem = (label: string, onClick: () => void, disabled = false) => (
+            <button type="button" role="menuitem" className={css.menuItem} disabled={disabled} onClick={(e) => { e.stopPropagation(); onClick(); setMenuNodeId(null); }}>{label}</button>
+          );
+          return (
+            <div ref={menuRef} className={css.rowMenu} role="menu" aria-label={`Actions for ${node.title}`}>
+              {menuItem("Rename", () => startRename(node), !node.canRename || isLocked)}
+              {menuItem(isLocked ? "Unlock" : "Lock", () => dispatch({ type: "SET_STATEMENT_MARK", mark: "locked", id: node.id, on: !isLocked }), lockDisabled)}
+              {menuItem("Raise", () => applyAction({ kind: "reorderElements", elementIds: [node.id], direction: "bringForward" }), node.index === (siblingOrder.get(node.parentKey)?.length ?? 1) - 1)}
+              {menuItem("Lower", () => applyAction({ kind: "reorderElements", elementIds: [node.id], direction: "sendBackward" }), node.index === 0)}
+              {menuItem("Move selection here", () => applyAction({ kind: "moveIntoScope", elementIds: [...menuSelectionIds], scopeId: node.id }), !node.isLayer || menuSelectionIds.length === 0 || isLocked)}
+              {menuItem("Delete", () => applyAction({ kind: "deleteElements", elementIds: [node.id] }), !node.isLayer || isLocked)}
+            </div>
+          );
+        })() : null}
       </SidePanel.Content>
     </SidePanel>
   );
@@ -449,32 +547,13 @@ function renderActionButton(action: ObjectsAction) {
   );
 }
 
-function ObjectsGroupIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 7V5c0-1.1.9-2 2-2h2m10 0h2c1.1 0 2 .9 2 2v2m0 10v2c0 1.1-.9 2-2 2h-2M7 21H5c-1.1 0-2-.9-2-2v-2" />
-      <rect width="7" height="5" x="7" y="7" rx="1" />
-      <rect width="7" height="5" x="10" y="12" rx="1" />
-    </svg>
-  );
-}
-
-function ObjectsUngroupIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect width="8" height="6" x="5" y="4" rx="1" />
-      <rect width="8" height="6" x="11" y="14" rx="1" />
-    </svg>
-  );
-}
-
 function flattenNodes(
   nodes: readonly ObjectsPanelNode[],
   collapsedIds: ReadonlySet<string>,
   depth = 0
 ): FlatRow[] {
   const rows: FlatRow[] = [];
-  for (const node of nodes) {
+  for (const node of [...nodes].reverse()) {
     rows.push({ node, depth });
     if (!collapsedIds.has(node.id)) {
       rows.push(...flattenNodes(node.children, collapsedIds, depth + 1));
@@ -626,7 +705,7 @@ function resolveMovePlan(
     return null;
   }
   return {
-    direction: delta > 0 ? "bringForward" : "sendBackward",
+    direction: delta > 0 ? "sendBackward" : "bringForward",
     steps: Math.abs(delta)
   };
 }

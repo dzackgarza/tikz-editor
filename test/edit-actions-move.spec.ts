@@ -9,7 +9,6 @@ import { createMathJaxNodeTextEngine } from "../packages/core/src/text/mathjax-e
 import { wp } from "./coords-helpers.js";
 import { cm, expectPatchesReconstructSource, makeHandle } from "./edit-actions-helpers.js";
 
-// ── moveElement ────────────────────────────────────────────────────────────────
 
 describe("applyEditAction – moveElement", () => {
   it("returns unsupported for empty or duplicate-normalized moveElements selections", () => {
@@ -254,7 +253,6 @@ describe("applyEditAction – moveElement", () => {
   });
 
   it("applies patches in correct order (handles at different offsets)", () => {
-    // Both handles in same source; higher-offset patch applied first
     const source = "\\node (A) at (1,2) {}; \\node (B) at (3,4) {};";
     const h1 = makeHandle(source, {
       world: wp(cm(1), cm(2)),
@@ -648,8 +646,8 @@ describe("applyEditAction – moveElement", () => {
     expect(result.kind).toBe("success");
     if (result.kind !== "success") return;
     expect(result.newSource).toContain("rotate=\\angle");
-    expect(result.newSource).toContain("xshift=6pt");
-    expect(result.newSource).toContain("yshift=-3pt");
+    expect(result.newSource).toContain("xshift=0.2109cm");
+    expect(result.newSource).toContain("yshift=-0.1054cm");
     expectPatchesReconstructSource(source, result);
   });
 
@@ -669,8 +667,8 @@ describe("applyEditAction – moveElement", () => {
     if (scale.kind !== "success") return;
     expect(scale.newSource).toContain("scale=\\s");
     expect(scale.newSource).not.toContain("shift={");
-    expect(scale.newSource).toContain("xshift=2pt");
-    expect(scale.newSource).toContain("yshift=-3pt");
+    expect(scale.newSource).toContain("xshift=0.0703cm");
+    expect(scale.newSource).toContain("yshift=-0.1054cm");
     expectPatchesReconstructSource(scaleSource, scale);
 
     const xscaleSource = String.raw`\begin{tikzpicture}
@@ -688,8 +686,8 @@ describe("applyEditAction – moveElement", () => {
     if (xscale.kind !== "success") return;
     expect(xscale.newSource).toContain("xscale=\\sx");
     expect(xscale.newSource).not.toContain("shift={");
-    expect(xscale.newSource).toContain("xshift=2pt");
-    expect(xscale.newSource).toContain("yshift=-3pt");
+    expect(xscale.newSource).toContain("xshift=0.0703cm");
+    expect(xscale.newSource).toContain("yshift=-0.1054cm");
     expectPatchesReconstructSource(xscaleSource, xscale);
 
     const yscaleSource = String.raw`\begin{tikzpicture}
@@ -706,8 +704,8 @@ describe("applyEditAction – moveElement", () => {
     expect(yscale.kind).toBe("success");
     if (yscale.kind !== "success") return;
     expect(yscale.newSource).toContain("yscale=\\sy");
-    expect(yscale.newSource).toContain("xshift=6pt");
-    expect(yscale.newSource).toContain("yshift=6pt");
+    expect(yscale.newSource).toContain("xshift=0.2109cm");
+    expect(yscale.newSource).toContain("yshift=0.2109cm");
     expectPatchesReconstructSource(yscaleSource, yscale);
   });
 
@@ -850,8 +848,8 @@ describe("applyEditAction – moveElement", () => {
     if (result.kind !== "success") return;
     expect(result.newSource).toContain("scale=0");
     expect(result.newSource).not.toContain("shift=(");
-    expect(result.newSource).toContain("xshift=2pt");
-    expect(result.newSource).toContain("yshift=9pt");
+    expect(result.newSource).toContain("xshift=0.0703cm");
+    expect(result.newSource).toContain("yshift=0.3163cm");
     expectPatchesReconstructSource(source, result);
   });
 
@@ -870,8 +868,8 @@ describe("applyEditAction – moveElement", () => {
 
     expect(result.kind).toBe("success");
     if (result.kind !== "success") return;
-    expect(result.newSource).toContain("xshift=6pt");
-    expect(result.newSource).toContain("yshift=6pt");
+    expect(result.newSource).toContain("xshift=0.2109cm");
+    expect(result.newSource).toContain("yshift=0.2109cm");
     expectPatchesReconstructSource(source, result);
   });
 
@@ -890,7 +888,7 @@ describe("applyEditAction – moveElement", () => {
 
     expect(result.kind).toBe("success");
     if (result.kind !== "success") return;
-    expect(result.newSource).toContain("\\begin{scope}[xshift=4pt, yshift=-6pt]");
+    expect(result.newSource).toContain("\\begin{scope}[xshift=0.1406cm, yshift=-0.2109cm]");
     expectPatchesReconstructSource(source, result);
   });
 
@@ -909,7 +907,7 @@ describe("applyEditAction – moveElement", () => {
 
     expect(result.kind).toBe("success");
     if (result.kind !== "success") return;
-    expect(result.newSource).toContain("\\begin{scope}[draw, xshift=4pt, yshift=-6pt]");
+    expect(result.newSource).toContain("\\begin{scope}[draw, xshift=0.1406cm, yshift=-0.2109cm]");
     expectPatchesReconstructSource(source, result);
   });
 
@@ -1082,15 +1080,12 @@ describe("applyEditAction – moveElement with positioning", () => {
     const evaluated = evaluateTikzFigure(parsed.figure, source);
     const handles = evaluated.editHandles;
 
-    // Find the positioning handle for node B
     const posHandle = handles.find((h) => h.rewriteMode === "positioning");
     expect(posHandle).toBeDefined();
     if (!posHandle) return;
 
-    // The positioning handle's sourceId is the statement ID for node B
     const elementId = posHandle.sourceRef.sourceId;
 
-    // Move node B up and further right
     const result = applyEditAction(source, handles, {
       kind: "moveElement",
       elementId,
@@ -1099,10 +1094,8 @@ describe("applyEditAction – moveElement with positioning", () => {
 
     expect(result.kind).toBe("success");
     if (result.kind !== "success") return;
-    // Should have rewritten the positioning option
     expect(result.newSource).toContain("above right=");
     expect(result.newSource).toContain("of A");
-    // Should NOT contain the original "right=1cm of A"
     expect(result.newSource).not.toContain("right=1cm of A");
   });
 

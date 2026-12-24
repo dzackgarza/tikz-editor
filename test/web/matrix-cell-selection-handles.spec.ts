@@ -1,4 +1,3 @@
-/** @vitest-environment jsdom */
 
 import { createElement, useEffect } from "react";
 import { act } from "react";
@@ -27,11 +26,11 @@ function Harness(props: {
       semanticResult: rendered.semantic
     },
     selectedElementIds: props.selectedElementIds,
-    collapsedDensePathSourceIds: new Set<string>(),
     svgResult: rendered.svg,
     canvasTransform: { translateX: 0, translateY: 0, scale: 1 },
     marqueeDraft: null,
     toolMode: "select",
+    frameMode: "scale",
     viewportSize: { width: 1024, height: 768 },
     ROTATE_HANDLE_OFFSET_PX: 24
   });

@@ -312,12 +312,13 @@ export function skipInspectorWhitespace(source: string, startIndex: number): num
   return cursor;
 }
 
-export function colorOptionsForValue(value: string | null): string[] {
-  if (!value) {
-    return COLOR_OPTIONS;
+export function colorOptionsForValue(value: string | null, allowNone = false): string[] {
+  const base = allowNone && !COLOR_OPTIONS.includes("none") ? ["none", ...COLOR_OPTIONS] : COLOR_OPTIONS;
+  if (!value || value === "none") {
+    return base;
   }
-  if (COLOR_OPTIONS.includes(value)) {
-    return COLOR_OPTIONS;
+  if (base.includes(value)) {
+    return base;
   }
-  return [value, ...COLOR_OPTIONS];
+  return [value, ...base];
 }

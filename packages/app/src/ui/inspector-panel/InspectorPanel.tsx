@@ -1,3 +1,4 @@
+import { resolveFigureCoordinateFrame } from "tikz-editor/edit/coordinate-frame";
 import {
 RiAlignCenter,
 RiAlignJustify,
@@ -10,7 +11,8 @@ RiFontSerif,
 RiItalic
 } from "@remixicon/react";
 import { useCallback,useEffect,useMemo,useState,type FocusEvent,type JSX } from "react";
-import { CM_PER_PT, formatNumber } from "tikz-editor/edit/format";
+import { formatNumber } from "tikz-editor/edit/format";
+import { boundsInLatticeUnits, latticeStepCentimetres, type LatticeBounds } from "tikz-editor/edit/lattice-units";
 import {
 getInspectorDescriptor,
 NODE_INNER_SEP_DEFAULT,
@@ -31,11 +33,9 @@ type NodeMinimumDimensionKey,
 type ShadowMutationContext
 } from "tikz-editor/edit/property-write-builders";
 import { propertyIdForWriteKey } from "tikz-editor/edit/property-registry";
-import { BASIC_PICKER_COLORS } from "../../colors/color-palette";
-import { useProjectNamedColorSwatches } from "../../colors/project-named-colors";
+import { collectNamedStyleNames } from "tikz-editor/edit/actions/named-style-actions";
 import { useEditorStore } from "../../store/store";
 import { getInspectorPropertyCapabilityStatus } from "../capabilities";
-import { ColorPickerField } from "../ColorPicker";
 import { MULTI_ARRANGE_ACTIONS,type MultiArrangeAction } from "./arrange-actions";
 import { InspectorMultiSection,InspectorSingleSection } from "./InspectorSections";
 import {
@@ -59,13 +59,6 @@ import { useInspectorPreviewScrub } from "./useInspectorPreviewScrub";
 import css from "./InspectorPanel.module.css";
 import { RenderedTooltip } from "../RenderedTooltip";
 import { SidePanel } from "../SidePanel";
-import {
-getToolLabel,
-isCreationToolMode,
-TOOL_HINTS,
-toolSupportsFill,
-toolSupportsStroke
-} from "../tool-config";
 
 type NumberChangeOptions = {
   recordInHistory?: boolean;
@@ -88,11 +81,6 @@ type NumberLabelScrubBinding = {
 export function InspectorPanel() {
   const selectedIds = useEditorStore((s) => s.selectedElementIds);
   const dispatch = useEditorStore((s) => s.dispatch);
-  const toolMode = useEditorStore((s) => s.toolMode);
-  const creationStrokeColor = useEditorStore((s) => s.creationStrokeColor);
-  const creationFillColor = useEditorStore((s) => s.creationFillColor);
-  const freehandSmoothingPx = useEditorStore((s) => s.freehandSmoothingPx);
-  const toolProjectNamedColorSwatches = useProjectNamedColorSwatches();
 
   const {
     selectedSourceIds,
@@ -116,6 +104,16 @@ export function InspectorPanel() {
     dispatch,
     getInspectorDescriptor
   });
+  const selectedElement = snapshot.scene?.elements.find((element) => element.sourceRef.sourceId === selectedSourceIds[0]);
+  const selectedKind = !selectedElement ? "Selection"
+    : selectedElement.kind === "Text" ? "Node"
+    : selectedElement.kind === "Circle" ? "Circle"
+    : selectedElement.kind === "Ellipse" ? "Ellipse"
+    : selectedElement.shapeHint === "rectangle" ? "Rectangle"
+    : selectedElement.shapeHint === "circle" ? "Circle"
+    : selectedElement.shapeHint === "ellipse" ? "Ellipse"
+    : selectedElement.commands.some((command) => command.kind === "C" || command.kind === "A") ? "Curve"
+    : selectedElement.commands.length === 2 ? "Line" : "Path";
 
   const [manualLineWidthCustomKeys, setManualLineWidthCustomKeys] = useState<Set<string>>(
     () => new Set()
@@ -126,6 +124,11 @@ export function InspectorPanel() {
   const [strokeMoreOptionsOpen, setStrokeMoreOptionsOpen] = useState(false);
   const [fillMoreOptionsOpen, setFillMoreOptionsOpen] = useState(false);
   const [fillAdvancedOptionsOpen, setFillAdvancedOptionsOpen] = useState(false);
+  const [styleNameDraft, setStyleNameDraft] = useState("");
+  const namedStyleNames = useMemo(
+    () => selectedSourceIds.length === 1 ? collectNamedStyleNames(commandContext.source, commandContext.parseOptions) : [],
+    [commandContext.parseOptions, commandContext.source, selectedSourceIds.length]
+  );
 
   const {
     clearHoverPreviewSession,
@@ -208,7 +211,7 @@ export function InspectorPanel() {
     const mutations = buildTransformSetPropertyMutations(
       write.transformContext,
       write.transformContext.key,
-      next
+      property.kind === "number" && property.ptPerUnit !== undefined ? next * property.ptPerUnit : next
     );
     if (mutations.length === 0) {
       return;
@@ -295,7 +298,7 @@ export function InspectorPanel() {
       const mutations = buildTransformSetPropertyMutations(
         write.transformContext,
         write.transformContext.key,
-        next
+        property.ptPerUnit !== undefined ? next * property.ptPerUnit : next
       );
       for (const mutation of mutations) {
         dispatch({
@@ -886,6 +889,7 @@ export function InspectorPanel() {
     const valueProvenance = draftValue === undefined ? effectiveProvenance : null;
     const input = (
       <input
+        aria-label={property.label}
         className={withValueProvenanceClass(css.numberInput, valueProvenance)}
         type="number"
         step={property.step}
@@ -958,6 +962,7 @@ export function InspectorPanel() {
     const valueProvenance = draftValue === undefined ? effectiveProvenance : null;
     const input = (
       <input
+        aria-label={property.label}
         className={withValueProvenanceClass(css.numberInput, valueProvenance)}
         type="number"
         step={property.step}
@@ -1034,6 +1039,7 @@ export function InspectorPanel() {
     const valueProvenance = draftValue === undefined ? effectiveProvenance : null;
     const input = (
       <input
+        aria-label={property.label}
         className={withValueProvenanceClass(css.numberInput, valueProvenance)}
         type="number"
         step={property.step}
@@ -1107,6 +1113,7 @@ export function InspectorPanel() {
     const valueProvenance = draftValue === undefined ? effectiveProvenance : null;
     const input = (
       <input
+        aria-label={property.label}
         className={withValueProvenanceClass(css.numberInput, valueProvenance)}
         type="number"
         step={property.step}
@@ -1183,6 +1190,7 @@ export function InspectorPanel() {
     const inputValue = draftValue ?? (property.value == null ? "" : formatNumber(property.value));
     const input = (
       <input
+        aria-label={property.label}
         className={withValueProvenanceClass(css.numberInput, provenance)}
         type="number"
         step={property.step}
@@ -1249,6 +1257,7 @@ export function InspectorPanel() {
     const inputValue = draftValue ?? (property.mixed || property.value == null ? "" : formatNumber(property.value));
     const input = (
       <input
+        aria-label={property.label}
         className={withValueProvenanceClass(css.numberInput, provenance)}
         type="number"
         step={property.step}
@@ -1627,7 +1636,7 @@ export function InspectorPanel() {
       return;
     }
     setFillAdvancedOptionsOpen(true);
-    applyFillModeValue(singleFillModeProperty.write, "gradient", singleFillModeProperty.context);
+    applyFillModeValue(singleFillModeProperty.write, "linear-gradient", singleFillModeProperty.context);
   }, [singleFillModeProperty, fillModeSingleCanWrite, applyFillModeValue]);
   const onEnablePatternFillSingle = useCallback(() => {
     if (!singleFillModeProperty || !fillModeSingleCanWrite) {
@@ -1655,7 +1664,7 @@ export function InspectorPanel() {
       return;
     }
     setFillAdvancedOptionsOpen(true);
-    applyFillModeValueMany(multiFillModeProperty.writes, "gradient", multiFillModeProperty.contexts);
+    applyFillModeValueMany(multiFillModeProperty.writes, "linear-gradient", multiFillModeProperty.contexts);
   }, [multiFillModeProperty, fillModeMultiCanWrite, applyFillModeValueMany]);
   const onEnablePatternFillMulti = useCallback(() => {
     if (!multiFillModeProperty || !fillModeMultiCanWrite) {
@@ -1689,21 +1698,45 @@ export function InspectorPanel() {
     };
   }
 
-  function currentAutoFigureBoundsCm(): { x: number; y: number; width: number; height: number } {
-    const bounds = snapshot.scene?.bounds;
-    if (!bounds) {
-      return { x: 0, y: 0, width: 1, height: 1 };
-    }
-    return {
-      x: bounds.minX * CM_PER_PT,
-      y: bounds.minY * CM_PER_PT,
-      width: Math.max(0, (bounds.maxX - bounds.minX) * CM_PER_PT),
-      height: Math.max(0, (bounds.maxY - bounds.minY) * CM_PER_PT)
-    };
+  function renderNamedStyleSection(elementId: string): JSX.Element {
+    return (
+      <SidePanel.Section>
+        <SidePanel.SectionHeader>
+          <span>Named style</span>
+        </SidePanel.SectionHeader>
+        <SidePanel.SectionBody>
+        <form className={css.property} onSubmit={(event) => {
+          event.preventDefault();
+          dispatch({ type: "APPLY_EDIT_ACTION", action: { kind: "saveNamedStyle", elementId, name: styleNameDraft.trim() } });
+          setStyleNameDraft("");
+        }}>
+          <span id="named-style-name" className={css.propertyLabel}>Style name</span>
+          <div className={`${css.controlRow} ${css.namedStyleButtons}`}>
+            <input aria-labelledby="named-style-name" className={css.textInput} type="text" value={styleNameDraft}
+              onChange={(event) => { setStyleNameDraft(event.currentTarget.value); }} />
+            <button type="submit" disabled={!styleNameDraft.trim()}>Save style</button>
+          </div>
+        </form>
+        {namedStyleNames.length > 0 ? (
+          <div className={`${css.controlRow} ${css.namedStyleButtons}`}>
+            {namedStyleNames.map((name) => (
+              <button key={name} type="button"
+                onClick={() => { dispatch({ type: "APPLY_EDIT_ACTION", action: { kind: "applyNamedStyle", elementId, name } }); }}>
+                Apply {name}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        </SidePanel.SectionBody>
+      </SidePanel.Section>
+    );
   }
 
-  function currentFigureBoundsControlsValue(): { x: number; y: number; width: number; height: number } {
-    return figureBoundsState.mode === "fixed" ? figureBoundsState : currentAutoFigureBoundsCm();
+  function currentFigureBoundsControlsValue(): LatticeBounds | null {
+    if (figureBoundsState.mode === "fixed") return figureBoundsState;
+    const bounds = snapshot.scene?.bounds;
+    if (!bounds) return { x: 0, y: 0, width: 1, height: 1 };
+    return boundsInLatticeUnits(bounds, resolveFigureCoordinateFrame(commandContext.source, commandContext.parseOptions));
   }
 
   function applyFigureBoundsValue(next: { x: number; y: number; width: number; height: number }): void {
@@ -1731,6 +1764,7 @@ export function InspectorPanel() {
         <div className={css.propertyLabel}>{label}</div>
         <div className={css.controlRow}>
           <input
+            aria-label={label}
             className={css.numberInput}
             type="number"
             step={0.1}
@@ -1742,13 +1776,10 @@ export function InspectorPanel() {
               if (!Number.isFinite(parsed)) {
                 return;
               }
-              applyFigureBoundsValue({
-                ...currentFigureBoundsControlsValue(),
-                [key]: parsed
-              });
+              const current = currentFigureBoundsControlsValue();
+              if (current) applyFigureBoundsValue({ ...current, [key]: parsed });
             }}
           />
-          <span className={css.unitLabel}>cm</span>
         </div>
       </div>
     );
@@ -1756,6 +1787,7 @@ export function InspectorPanel() {
 
   function renderFigureBoundsControls(): JSX.Element {
     const values = currentFigureBoundsControlsValue();
+    if (!values) return <div role="alert">Figure bounds need two independent lattice axes.</div>;
     const fixed = figureBoundsState.mode === "fixed";
     return (
       <>
@@ -1797,120 +1829,48 @@ export function InspectorPanel() {
     );
   }
 
-  function renderGlobalTransformPanel() {
+  function renderFigureSections() {
     const xscale = makeGlobalTransformNumberProperty("xscale", "X scale");
     const yscale = makeGlobalTransformNumberProperty("yscale", "Y scale");
+    const step = latticeStepCentimetres(resolveFigureCoordinateFrame(commandContext.source, commandContext.parseOptions));
     return (
-      <>
-        <SidePanel.Header>tikzpicture</SidePanel.Header>
-        <SidePanel.Content className={css.content}>
-          <div className={css.elementInfo}>
-            <SidePanel.Section>
-              <SidePanel.SectionHeader>
-                <span>Transform</span>
-              </SidePanel.SectionHeader>
-              <SidePanel.SectionBody>{renderSingleNumberPair(xscale, yscale)}</SidePanel.SectionBody>
-            </SidePanel.Section>
-            <SidePanel.Section>
-              <SidePanel.SectionHeader>
-                <span>Figure Bounds</span>
-              </SidePanel.SectionHeader>
-              <SidePanel.SectionBody>{renderFigureBoundsControls()}</SidePanel.SectionBody>
-            </SidePanel.Section>
-          </div>
-        </SidePanel.Content>
-      </>
+      <div className={css.elementInfo}>
+        <SidePanel.Section>
+          <SidePanel.SectionHeader>
+            <span>Transform</span>
+          </SidePanel.SectionHeader>
+          <SidePanel.SectionBody>{renderSingleNumberPair(xscale, yscale)}</SidePanel.SectionBody>
+        </SidePanel.Section>
+        <SidePanel.Section>
+          <SidePanel.SectionHeader>
+            <span>Lattice Step</span>
+          </SidePanel.SectionHeader>
+          <SidePanel.SectionBody>
+            <div className={css.compactNumberPair}>
+              <div className={css.compactNumberField} role="group" aria-label="Lattice step X">
+                <span className={css.propertyLabel}>X</span><span>{step.x} cm</span>
+              </div>
+              <div className={css.compactNumberField} role="group" aria-label="Lattice step Y">
+                <span className={css.propertyLabel}>Y</span><span>{step.y} cm</span>
+              </div>
+            </div>
+          </SidePanel.SectionBody>
+        </SidePanel.Section>
+        <SidePanel.Section>
+          <SidePanel.SectionHeader>
+            <span>Figure Bounds</span>
+          </SidePanel.SectionHeader>
+          <SidePanel.SectionBody>{renderFigureBoundsControls()}</SidePanel.SectionBody>
+        </SidePanel.Section>
+      </div>
     );
   }
 
-  function renderToolOptionsPanel() {
-    const toolLabel = getToolLabel(toolMode);
-    const hint = TOOL_HINTS[toolMode];
-    const showStroke = toolSupportsStroke(toolMode);
-    const showFill = toolSupportsFill(toolMode);
-    const isFreehand = toolMode === "addFreehand";
-
+  function renderFigurePanel() {
     return (
       <>
-        <SidePanel.Header>{toolLabel} Tool</SidePanel.Header>
-        <SidePanel.Content className={css.content}>
-          <div className={css.elementInfo}>
-            {hint ? (
-              <div className={css.toolHint}>{hint}</div>
-            ) : null}
-
-            {showStroke || showFill ? (
-              <SidePanel.Section>
-                <SidePanel.SectionHeader>
-                  <span>Defaults</span>
-                </SidePanel.SectionHeader>
-                <SidePanel.SectionBody>
-                  {showStroke ? (
-                    <div className={css.property}>
-                      <label className={css.propertyLabel}>Stroke</label>
-                      <ColorPickerField
-                        ariaLabel="Creation stroke color"
-                        value={creationStrokeColor}
-                        syntaxValue={creationStrokeColor}
-                        options={BASIC_PICKER_COLORS}
-                        namedColorSwatches={toolProjectNamedColorSwatches}
-                        onChange={(nextValue) => {
-                          dispatch({ type: "SET_CREATION_STROKE_COLOR", value: nextValue });
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                  {showFill ? (
-                    <div className={css.property}>
-                      <label className={css.propertyLabel}>Fill</label>
-                      <ColorPickerField
-                        ariaLabel="Creation fill color"
-                        value={creationFillColor === "none" ? "" : creationFillColor}
-                        syntaxValue={creationFillColor}
-                        options={BASIC_PICKER_COLORS}
-                        namedColorSwatches={toolProjectNamedColorSwatches}
-                        onChange={(nextValue) => {
-                          dispatch({ type: "SET_CREATION_FILL_COLOR", value: nextValue || "none" });
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                </SidePanel.SectionBody>
-              </SidePanel.Section>
-            ) : null}
-
-            {isFreehand ? (
-              <SidePanel.Section>
-                <SidePanel.SectionHeader>
-                  <span>Freehand</span>
-                </SidePanel.SectionHeader>
-                <SidePanel.SectionBody>
-                  <div className={css.property}>
-                    <label className={css.propertyLabel} htmlFor="inspector-freehand-smoothing">
-                      Smoothing
-                    </label>
-                    <div className={css.toolSliderRow}>
-                      <input
-                        id="inspector-freehand-smoothing"
-                        data-testid="inspector-freehand-smoothing-slider"
-                        className={css.rangeInput}
-                        type="range"
-                        min={4}
-                        max={32}
-                        step={1}
-                        value={freehandSmoothingPx}
-                        onChange={(event) => {
-                          dispatch({ type: "SET_FREEHAND_SMOOTHING", value: Number(event.currentTarget.value) });
-                        }}
-                      />
-                      <span className={css.toolSliderValue}>{freehandSmoothingPx}px</span>
-                    </div>
-                  </div>
-                </SidePanel.SectionBody>
-              </SidePanel.Section>
-            ) : null}
-          </div>
-        </SidePanel.Content>
+        <SidePanel.Header>Figure</SidePanel.Header>
+        <SidePanel.Content className={css.content}>{renderFigureSections()}</SidePanel.Content>
       </>
     );
   }
@@ -1972,18 +1932,14 @@ export function InspectorPanel() {
 
   return (
     <SidePanel className={css.panel}>
-      {isCreationToolMode(toolMode) ? (
-        renderToolOptionsPanel()
-      ) : selectedSourceIds.length === 0 ? (
-        renderGlobalTransformPanel()
-      ) : selectedSourceIds.length === 1 ? (
+      {selectedSourceIds.length === 1 ? (
         !renderedDescriptor ? (
           <SidePanel.Content>
-            <p className={css.hint}>Inspector data is unavailable for the current selection.</p>
+            <p className={css.hint}>Properties are unavailable for the current selection.</p>
           </SidePanel.Content>
         ) : (
           <>
-            <SidePanel.Header>{renderedDescriptor.elementKind}</SidePanel.Header>
+            <SidePanel.Header>Properties</SidePanel.Header>
             <SidePanel.Content className={css.content}>
               <div className={css.elementInfo}>
                 {renderedDescriptor.readOnlyReason ? (
@@ -1993,7 +1949,9 @@ export function InspectorPanel() {
                   <div className={css.globalNote}>{renderedDescriptor.infoNote}</div>
                 ) : null}
 
-                {renderedDescriptor.sections.map((section) => (
+                {renderedDescriptor.sections
+                  .filter((section) => section.id !== "transform")
+                  .map((section) => (
                   <InspectorSingleSection
                     key={section.id}
                     section={section}
@@ -2007,19 +1965,17 @@ export function InspectorPanel() {
                     renderSingleNumberPair={renderSingleNumberPair}
                     renderSingleLengthPair={renderSingleLengthPair}
                     renderProperty={renderProperty}
-                    onEnableGradientFillSingle={onEnableGradientFillSingle}
-                    onEnablePatternFillSingle={onEnablePatternFillSingle}
-                    fillModeSingleCanWrite={fillModeSingleCanWrite}
                   />
                 ))}
+                {renderNamedStyleSection(selectedSourceIds[0])}
               </div>
             </SidePanel.Content>
           </>
         )
-      ) : (
+      ) : selectedSourceIds.length > 1 ? (
         <>
           <SidePanel.Header>
-            {renderedMultiModel?.selectionCount ?? selectedSourceIds.length} selected
+            {renderedMultiModel?.selectionCount ?? selectedSourceIds.length} selected objects
           </SidePanel.Header>
           <SidePanel.Content className={css.content}>
             <div className={css.elementInfo}>
@@ -2027,7 +1983,9 @@ export function InspectorPanel() {
               {!renderedMultiModel || renderedMultiModel.sections.length === 0 ? (
                 <p className={css.hint}>No shared editable properties were found across the selected elements.</p>
               ) : (
-                renderedMultiModel.sections.map((section) => (
+                renderedMultiModel.sections
+                  .filter((section) => section.id !== "transform")
+                  .map((section) => (
                   <InspectorMultiSection
                     key={section.id}
                     section={section}
@@ -2041,16 +1999,13 @@ export function InspectorPanel() {
                     renderMultiNumberPair={renderMultiNumberPair}
                     renderMultiLengthPair={renderMultiLengthPair}
                     renderMultiProperty={renderMultiProperty}
-                    onEnableGradientFillMulti={onEnableGradientFillMulti}
-                    onEnablePatternFillMulti={onEnablePatternFillMulti}
-                    fillModeMultiCanWrite={fillModeMultiCanWrite}
                   />
                 ))
               )}
             </div>
           </SidePanel.Content>
         </>
-      )}
+      ) : renderFigurePanel()}
     </SidePanel>
   );
 }

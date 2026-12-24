@@ -3,6 +3,7 @@ import { editorReducer, makeInitialState } from "./reducer";
 import type { DocumentFileRef, DocumentSession, EditorAction, EditorState, WorkspacePersistedState } from "./types";
 import { loadWorkspaceSeed, saveWorkspace } from "./workspace-storage";
 import { workspaceStateFromEditorState } from "./workspace-state";
+import { useSettingsStore } from "../settings/useSettingsStore";
 
 const HIGH_FREQUENCY_WORKSPACE_SAVE_DELAY_MS = 1000;
 
@@ -23,8 +24,35 @@ export const useEditorStore = create<EditorStore>((set) => ({
       }
     }
     return next;
-  }); }
+  });
+    if (action.type === "TOGGLE_CANVAS_AID") {
+      const state = useEditorStore.getState();
+      const key = action.aid === "grid" ? "showGrid"
+        : action.aid === "rulers" ? "showRulers"
+        : action.aid === "guides" ? "showGuides"
+        : action.aid === "transparencyGrid" ? "showTransparencyGrid"
+        : "showDocumentBounds";
+      useSettingsStore.getState().updateCanvasSettings({ [key]: state[key] });
+    }
+  }
 }));
+
+useSettingsStore.subscribe((current, previous) => {
+  const canvas = current.settings.canvas;
+  const before = previous.settings.canvas;
+  if (canvas.showGrid === before.showGrid &&
+      canvas.showTransparencyGrid === before.showTransparencyGrid &&
+      canvas.showRulers === before.showRulers &&
+      canvas.showGuides === before.showGuides &&
+      canvas.showDocumentBounds === before.showDocumentBounds) return;
+  useEditorStore.setState({
+    showGrid: canvas.showGrid,
+    showTransparencyGrid: canvas.showTransparencyGrid,
+    showRulers: canvas.showRulers,
+    showGuides: canvas.showGuides,
+    showDocumentBounds: canvas.showDocumentBounds
+  });
+});
 
 function shouldSaveWorkspace(previous: EditorState, next: EditorState): boolean {
   return (
@@ -37,7 +65,7 @@ function shouldSaveWorkspace(previous: EditorState, next: EditorState): boolean 
 }
 
 function shouldDebounceWorkspaceSave(action: EditorAction, previous: EditorState, next: EditorState): boolean {
-  if (action.type === "CODE_EDITED" || action.type === "SET_SOURCE_TRANSIENT") {
+  if (action.type === "CODE_EDITED" || action.type === "SOURCE_REPLACED" || action.type === "SET_SOURCE_TRANSIENT") {
     return true;
   }
   if (action.type === "APPLY_EDIT_ACTION") {

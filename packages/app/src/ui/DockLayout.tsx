@@ -1,4 +1,5 @@
-import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CanvasCommandHandle, CanvasCommandId, CommandOrigin } from "./editor-command-runtime";
+import { Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Layout, Model, Actions, DockLocation, type IJsonModel, type TabNode } from "flexlayout-react";
 import { useEditorStore } from "../store/store";
 import type { EditorAction } from "../store/types";
@@ -15,8 +16,8 @@ import type { AssistantComposerImageAttachment } from "./assistant-image-attachm
 import type { SvgRenderModel } from "tikz-editor/svg";
 import "flexlayout-react/style/gray.css";
 import "./DockLayout.css";
+import { OCCUPIED_INSETS_EVENT, publishOccupiedInsets } from "./canvas-panel/occupied-insets";
 
-// ── Panel IDs ─────────────────────────────────────────────────────────────────
 
 export const PANEL_IDS = {
   source: "source",
@@ -69,7 +70,6 @@ const PANEL_HOMES: Record<string, PanelHome> = {
   },
 };
 
-// ── Default layout ────────────────────────────────────────────────────────────
 
 function isAssistantAvailable(): boolean {
   return typeof getActiveEditorPlatform().assistant?.startTurn === "function";
@@ -91,16 +91,17 @@ function isLayoutSelectionParent(value: unknown): value is FlexLayoutSelectionPa
 }
 
 function buildDefaultLayout(): IJsonModel {
+  const embedded = getActiveEditorPlatform().id === "zettlr-embed";
   const rightTabs: Array<{ type: "tab"; id: string; name: string; component: string; enableClose?: boolean }> = [
-    { type: "tab", id: PANEL_IDS.inspector, name: "Inspector", component: "inspector" },
-    { type: "tab", id: PANEL_IDS.objects, name: "Objects", component: "objects" },
+    { type: "tab", id: PANEL_IDS.inspector, name: "Properties", component: "inspector" },
+    { type: "tab", id: PANEL_IDS.objects, name: "Layers", component: "objects" },
     { type: "tab", id: PANEL_IDS.styles, name: "Styles", component: "styles" },
   ];
   if (isAssistantAvailable()) {
     rightTabs.push({ type: "tab", id: PANEL_IDS.assistant, name: "Assistant", component: "assistant" });
   }
 
-  return {
+  const layout: IJsonModel = {
     global: {
       tabEnableClose: true,
       tabEnableRename: false,
@@ -135,7 +136,7 @@ function buildDefaultLayout(): IJsonModel {
         },
         {
           type: "tabset",
-          weight: 20,
+          weight: embedded ? 30 : 20,
           id: "right-tabset",
           enableDeleteWhenEmpty: false,
           children: rightTabs,
@@ -143,10 +144,12 @@ function buildDefaultLayout(): IJsonModel {
       ],
     },
   };
+  if (embedded) {
+    layout.layout.children.shift();
+  }
+  return layout;
 }
 
-/** Strip assistant tabs if assistant is not available on this platform,
- *  and ensure the home tabsets survive being empty. */
 function sanitizeLayout(json: IJsonModel): IJsonModel {
   const normalizedGlobal = {
     ...json.global,
@@ -183,12 +186,11 @@ function sanitizeLayout(json: IJsonModel): IJsonModel {
   };
 }
 
-// ── Preset layouts ────────────────────────────────────────────────────────────
 
 function buildSourceOnTopLayout(): IJsonModel {
   const rightTabs: Array<{ type: "tab"; id: string; name: string; component: string; enableClose?: boolean }> = [
-    { type: "tab", id: PANEL_IDS.inspector, name: "Inspector", component: "inspector" },
-    { type: "tab", id: PANEL_IDS.objects, name: "Objects", component: "objects" },
+    { type: "tab", id: PANEL_IDS.inspector, name: "Properties", component: "inspector" },
+    { type: "tab", id: PANEL_IDS.objects, name: "Layers", component: "objects" },
     { type: "tab", id: PANEL_IDS.styles, name: "Styles", component: "styles" },
   ];
   if (isAssistantAvailable()) {
@@ -259,8 +261,8 @@ function buildCanvasOnlyLayout(): IJsonModel {
 
 function buildWideInspectorLayout(): IJsonModel {
   const rightTabs: Array<{ type: "tab"; id: string; name: string; component: string; enableClose?: boolean }> = [
-    { type: "tab", id: PANEL_IDS.inspector, name: "Inspector", component: "inspector" },
-    { type: "tab", id: PANEL_IDS.objects, name: "Objects", component: "objects" },
+    { type: "tab", id: PANEL_IDS.inspector, name: "Properties", component: "inspector" },
+    { type: "tab", id: PANEL_IDS.objects, name: "Layers", component: "objects" },
     { type: "tab", id: PANEL_IDS.styles, name: "Styles", component: "styles" },
   ];
   if (isAssistantAvailable()) {
@@ -314,10 +316,9 @@ export const BUILT_IN_WORKSPACES: readonly BuiltInWorkspace[] = [
   { id: "default",        name: "Default",         build: buildDefaultLayout },
   { id: "sourceOnTop",    name: "Source on Top",   build: buildSourceOnTopLayout },
   { id: "canvasOnly",     name: "Canvas Only",     build: buildCanvasOnlyLayout },
-  { id: "wideInspector",  name: "Wide Inspector",  build: buildWideInspectorLayout },
+  { id: "wideInspector",  name: "Wide Properties", build: buildWideInspectorLayout },
 ];
 
-// ── Sync helpers ──────────────────────────────────────────────────────────────
 
 function syncLayoutStateToStore(model: Model, dispatch: (action: EditorAction) => void) {
   const sourceVisible = model.getNodeById(PANEL_IDS.source) != null;
@@ -327,7 +328,6 @@ function syncLayoutStateToStore(model: Model, dispatch: (action: EditorAction) =
   const figuresVisible = model.getNodeById(PANEL_IDS.figureNavigator) != null;
   const assistantVisible = model.getNodeById(PANEL_IDS.assistant) != null;
 
-  // Determine active right sidebar tab
   let activeRightTab: "inspector" | "objects" | "styles" | "assistant" = "inspector";
   const rightPanelIds = ["inspector", "objects", "styles", "assistant"] as const;
   for (const id of rightPanelIds) {
@@ -356,10 +356,10 @@ function syncLayoutStateToStore(model: Model, dispatch: (action: EditorAction) =
   });
 }
 
-// ── Component ─────────────────────────────────────────────────────────────────
 
 export type DockLayoutProps = {
   repeatPreviewModel: SvgRenderModel | null;
+  onOpenRepeat: () => void;
   onSubmitPrompt: (
     prompt: string,
     model: string | null,
@@ -369,17 +369,17 @@ export type DockLayoutProps = {
   onNewChat: () => void;
 };
 
-/** Ref handle exposed to allow external code to manipulate the layout model. */
 export type DockLayoutHandle = {
   getModel(): Model;
   getCurrentJson(): IJsonModel;
+  runCanvasCommand(id: CanvasCommandId, origin: CommandOrigin): boolean;
   togglePanel(panelId: string): void;
+  showPanel(panelId: string): void;
   applyPreset(preset: keyof typeof LAYOUT_PRESETS): void;
   applyLayoutJson(json: IJsonModel): void;
   resetLayout(): void;
 };
 
-// Module-level ref so editor commands can access the handle without prop drilling.
 let activeDockHandle: DockLayoutHandle | null = null;
 
 const MemoSourcePanel = memo(SourcePanel);
@@ -395,8 +395,13 @@ export function getDockLayoutHandle(): DockLayoutHandle | null {
 }
 
 function createInitialModel(): Model {
+  if (getActiveEditorPlatform().id === "zettlr-embed") {
+    return Model.fromJson(buildCanvasOnlyLayout());
+  }
   const persisted = loadDockLayout();
-  const json = persisted ? sanitizeLayout(persisted) : buildDefaultLayout();
+  const json = persisted
+    ? sanitizeLayout(persisted)
+    : buildDefaultLayout();
   try {
     return Model.fromJson(json);
   } catch {
@@ -404,11 +409,129 @@ function createInitialModel(): Model {
   }
 }
 
-export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn, onNewChat }: DockLayoutProps) {
+const PORTRAIT_QUERY = "(orientation: portrait)";
+
+function subscribePortrait(onChange: () => void): () => void {
+  const query = window.matchMedia(PORTRAIT_QUERY);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+function isPortrait(): boolean {
+  return window.matchMedia(PORTRAIT_QUERY).matches;
+}
+
+const EMBED_PANELS = { [PANEL_IDS.inspector]: "properties", [PANEL_IDS.objects]: "layers" } as const;
+type EmbedPanel = (typeof EMBED_PANELS)[keyof typeof EMBED_PANELS];
+const EMBED_PANEL_TITLES: Record<EmbedPanel, string> = { properties: "Properties", layers: "Layers" };
+
+function readEmbedPanel(): EmbedPanel | null {
+  const panel = document.documentElement.dataset.embedPanel;
+  return panel === "properties" || panel === "layers" ? panel : null;
+}
+
+export function DockLayout({ repeatPreviewModel, onOpenRepeat, onSubmitPrompt, onInterruptTurn, onNewChat }: DockLayoutProps) {
+  const embedded = getActiveEditorPlatform().id === "zettlr-embed";
   const dispatch = useEditorStore((s) => s.dispatch);
   const [model, setModel] = useState(createInitialModel);
+  const [embedPanel, setEmbedPanelState] = useState(readEmbedPanel);
+  const canvasCommandHandle = useRef<CanvasCommandHandle | null>(null);
+  const inspectorOpen = embedPanel !== null;
+  const portrait = useSyncExternalStore(subscribePortrait, isPortrait);
+  const [sheetDetent, setSheetDetent] = useState<"medium" | "large">("medium");
+  const inspectorRef = useRef<HTMLElement | null>(null);
+  const sheetDragRef = useRef<{ pointerId: number; startY: number; startHeight: number; height: number; moved: boolean } | null>(null);
 
-  // Factory — renders panel content for each tab
+  useLayoutEffect(() => {
+    const panel = inspectorRef.current;
+    if (!panel) {
+      publishOccupiedInsets({ "--panel-inset-right": 0, "--panel-inset-bottom": 0 });
+      return;
+    }
+    const publish = () => {
+      const bounds = panel.getBoundingClientRect();
+      publishOccupiedInsets({
+        "--panel-inset-right": portrait ? 0 : window.innerWidth - bounds.left,
+        "--panel-inset-bottom": portrait ? window.innerHeight - bounds.top : 0
+      });
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(panel);
+    window.addEventListener(OCCUPIED_INSETS_EVENT, publish);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener(OCCUPIED_INSETS_EVENT, publish);
+    };
+  }, [inspectorOpen, portrait, sheetDetent]);
+
+  useEffect(() => {
+    if (!embedded) return;
+    const update = () => setEmbedPanelState(readEmbedPanel());
+    window.addEventListener("tikz-embed-panel", update);
+    return () => window.removeEventListener("tikz-embed-panel", update);
+  }, [embedded]);
+
+  const setEmbedPanel = useCallback((panel: EmbedPanel | null) => {
+    document.documentElement.dataset.embedPanel = panel ?? "";
+    setEmbedPanelState(panel);
+    window.dispatchEvent(new Event("tikz-embed-panel-changed"));
+  }, []);
+  const closeInspector = useCallback(() => setEmbedPanel(null), [setEmbedPanel]);
+
+  const setSheetHeight = useCallback((height: number | null) => {
+    const panel = inspectorRef.current;
+    if (!panel) return;
+    panel.style.height = height === null ? "" : `${Math.max(120, height)}px`;
+    const bounds = panel.getBoundingClientRect();
+    publishOccupiedInsets({
+      "--panel-inset-right": 0,
+      "--panel-inset-bottom": window.innerHeight - bounds.top
+    });
+  }, []);
+  const onSheetGrabberPointerDown = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    const panel = inspectorRef.current;
+    if (!panel) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sheetDragRef.current = { pointerId: event.pointerId, startY: event.clientY, startHeight: panel.getBoundingClientRect().height, height: panel.getBoundingClientRect().height, moved: false };
+  }, []);
+  const onSheetGrabberPointerMove = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = sheetDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const delta = drag.startY - event.clientY;
+    if (Math.abs(delta) > 6) drag.moved = true;
+    if (!drag.moved) return;
+    drag.height = drag.startHeight + delta;
+    setSheetHeight(drag.height);
+  }, [setSheetHeight]);
+  const finishSheetDrag = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = sheetDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    sheetDragRef.current = null;
+    const delta = event.clientY - drag.startY;
+    if (!drag.moved) {
+      setSheetHeight(null);
+      setSheetDetent((current) => (current === "medium" ? "large" : "medium"));
+      return;
+    }
+    const viewportHeight = window.innerHeight;
+    const largeHeight = viewportHeight * 0.72;
+    const mediumHeight = viewportHeight * 0.42;
+    if (delta > 80 && drag.height < mediumHeight * 0.85) {
+      setSheetHeight(null);
+      closeInspector();
+      return;
+    }
+    const next = drag.height > (mediumHeight + largeHeight) / 2 ? "large" : "medium";
+    setSheetHeight(null);
+    setSheetDetent(next);
+  }, [closeInspector, setSheetHeight]);
+  const onSheetGrabberClick = useCallback(() => {
+    if (sheetDragRef.current?.moved) return;
+    setSheetHeight(null);
+    setSheetDetent((current) => (current === "medium" ? "large" : "medium"));
+  }, [setSheetHeight]);
+
   const factory = useCallback(
     (node: TabNode) => {
       const component = node.getComponent();
@@ -422,7 +545,7 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
         case "canvas":
           return (
             <Suspense fallback={<div style={{ display: "grid", placeItems: "center", height: "100%" }}>Loading canvas…</div>}>
-              <MemoCanvasPanel repeatPreviewModel={repeatPreviewModel} />
+              <MemoCanvasPanel repeatPreviewModel={repeatPreviewModel} onOpenRepeat={onOpenRepeat} commandHandle={canvasCommandHandle} />
             </Suspense>
           );
         case "figure-navigator":
@@ -445,10 +568,9 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
           return <div>Unknown panel: {component}</div>;
       }
     },
-    [repeatPreviewModel, onSubmitPrompt, onInterruptTurn, onNewChat]
+    [repeatPreviewModel, onOpenRepeat, onSubmitPrompt, onInterruptTurn, onNewChat]
   );
 
-  // On model change: persist + sync to Zustand
   const onModelChange = useCallback(
     (_model: Model) => {
       saveDockLayout(_model.toJson());
@@ -457,8 +579,6 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
     [dispatch]
   );
 
-  // Expose handle. We use a ref to always point to the latest model via closure,
-  // so that handle identity stays stable but always operates on current model.
   const modelRef = useRef(model);
   modelRef.current = model;
 
@@ -471,7 +591,14 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
   const handle = useMemo<DockLayoutHandle>(() => ({
     getModel: () => modelRef.current,
     getCurrentJson: () => modelRef.current.toJson(),
+    runCanvasCommand: (id, origin) => canvasCommandHandle.current?.runCommand(id, origin) ?? false,
     togglePanel(panelId: string) {
+      if (embedded) {
+        if (panelId !== PANEL_IDS.inspector && panelId !== PANEL_IDS.objects) return;
+        const panel = EMBED_PANELS[panelId];
+        setEmbedPanel(readEmbedPanel() === panel ? null : panel);
+        return;
+      }
       const m = modelRef.current;
       const existing = m.getNodeById(panelId);
       if (existing) {
@@ -482,8 +609,8 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
           source: "Source",
           canvas: "Canvas",
           "figure-navigator": "Figures",
-          inspector: "Inspector",
-          objects: "Objects",
+          inspector: "Properties",
+          objects: "Layers",
           styles: "Styles",
           assistant: "Assistant",
         };
@@ -491,10 +618,8 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
 
         const homeTabset = home ? m.getNodeById(home.tabsetId) : null;
         if (home && homeTabset) {
-          // Home tabset exists — add into it at the normal dock location.
           m.doAction(Actions.addNode(tabJson, home.tabsetId, home.dockLocation, -1));
         } else if (home) {
-          // Home tabset is gone — re-establish it at the expected edge of the root.
           const rootId = m.getRoot().getId();
           m.doAction(Actions.addNode(tabJson, rootId, home.edgeLocation, -1));
           const newTabset = m.getNodeById(panelId)?.getParent();
@@ -505,11 +630,9 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
             }));
           }
         } else {
-          // Unknown panel — dock to the first tabset as a safety net.
           m.doAction(Actions.addNode(tabJson, m.getFirstTabSet().getId(), DockLocation.CENTER, -1));
         }
 
-        // For figure-navigator docked below canvas, use a small weight
         if (panelId === PANEL_IDS.figureNavigator) {
           const figTabset = m.getNodeById(PANEL_IDS.figureNavigator)?.getParent();
           if (figTabset) {
@@ -522,11 +645,22 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
       saveDockLayout(m.toJson());
       syncLayoutStateToStore(m, dispatchRef.current);
     },
+    showPanel(panelId: string) {
+      const m = modelRef.current;
+      if (embedded && (panelId === PANEL_IDS.inspector || panelId === PANEL_IDS.objects) && readEmbedPanel() === EMBED_PANELS[panelId]) return;
+      if (!embedded && m.getNodeById(panelId)) {
+        m.doAction(Actions.selectTab(panelId));
+        return;
+      }
+      this.togglePanel(panelId);
+    },
     applyPreset(preset: keyof typeof LAYOUT_PRESETS) {
+      if (embedded) return;
       const builder = LAYOUT_PRESETS[preset];
       this.applyLayoutJson(builder());
     },
     applyLayoutJson(json: IJsonModel) {
+      if (embedded) return;
       const sanitized = sanitizeLayout(json);
       const newModel = Model.fromJson(sanitized);
       saveDockLayout(sanitized);
@@ -536,7 +670,7 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
     resetLayout() {
       this.applyPreset("default");
     },
-  }), []); // stable — uses refs internally
+  }), [embedded]);
 
   useEffect(() => {
     activeDockHandle = handle;
@@ -546,7 +680,6 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
     };
   }, [handle, model, dispatch]);
 
-  // Auto-show/hide FigureNavigator based on figure count
   const figureCount = useEditorStore((s) => s.snapshot.figures.length);
   const prevFigureCountRef = useRef(figureCount);
   useEffect(() => {
@@ -556,7 +689,6 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
     const figTabExists = m.getNodeById(PANEL_IDS.figureNavigator) != null;
 
     if (figureCount > 1 && !figTabExists && prev <= 1) {
-      // Multi-figure document — auto-open below canvas with small height
       const canvasTabset = m.getNodeById("canvas-tabset");
       const firstTabSetId = m.getFirstTabSet().getId();
       const target = canvasTabset ? "canvas-tabset" : firstTabSetId;
@@ -568,12 +700,10 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
           -1
         )
       ));
-      // Shrink the new tabset so it doesn't take half the space
       if (added) {
         const figTabset = m.getNodeById(PANEL_IDS.figureNavigator)?.getParent();
         if (figTabset) {
           m.doAction(Actions.updateNodeAttributes(figTabset.getId(), { weight: 15 }));
-          // Also bump the canvas tabset weight to keep it dominant
           if (canvasTabset) {
             m.doAction(Actions.updateNodeAttributes("canvas-tabset", { weight: 85 }));
           }
@@ -582,7 +712,6 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
       saveDockLayout(m.toJson());
       syncLayoutStateToStore(m, dispatchRef.current);
     } else if (figureCount <= 1 && figTabExists) {
-      // Single-figure — auto-close, including startup with a persisted/open figures tab
       m.doAction(Actions.deleteTab(PANEL_IDS.figureNavigator));
       saveDockLayout(m.toJson());
       syncLayoutStateToStore(m, dispatchRef.current);
@@ -590,11 +719,27 @@ export function DockLayout({ repeatPreviewModel, onSubmitPrompt, onInterruptTurn
   }, [figureCount]);
 
   return (
-    <Layout
-      model={model}
-      factory={factory}
-      onModelChange={onModelChange}
-      realtimeResize
-    />
+    <div className={embedded ? "embed-dock-layout" : "dock-layout"}>
+      <Layout
+        model={model}
+        factory={factory}
+        onModelChange={onModelChange}
+        realtimeResize
+      />
+      {embedded && embedPanel !== null && (
+        <aside key={embedPanel} ref={inspectorRef} className="embed-inspector" aria-labelledby="embed-panel-title"
+          data-placement={portrait ? "sheet" : "side"} data-detent={portrait ? sheetDetent : undefined}>
+          {portrait ? <button type="button" className="embed-inspector-grabber" aria-label={`Resize ${embedPanel.toLowerCase()}`} aria-expanded={sheetDetent === "large"}
+            onPointerDown={onSheetGrabberPointerDown} onPointerMove={onSheetGrabberPointerMove} onPointerUp={finishSheetDrag} onPointerCancel={finishSheetDrag} onClick={onSheetGrabberClick}><span className="embed-inspector-grabber-pill" /></button> : null}
+          <div className="embed-inspector-header">
+            <h2 id="embed-panel-title">{EMBED_PANEL_TITLES[embedPanel]}</h2>
+            <button type="button" className="embed-inspector-close" aria-label={`Close ${embedPanel}`} onClick={closeInspector}>×</button>
+          </div>
+          <div className="embed-inspector-content">
+            {embedPanel === "properties" ? <MemoInspectorPanel /> : <MemoObjectsPanel />}
+          </div>
+        </aside>
+      )}
+    </div>
   );
 }

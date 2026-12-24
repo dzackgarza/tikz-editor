@@ -75,7 +75,7 @@ describe("interaction-helpers bezier math", () => {
     const end = wp(cm(3), cm(0));
     const bend = wp(cm(1.5), cm(0));
 
-    const result = resolveBezierControlsFromBend(start, end, bend);
+    const result = resolveBezierControlsFromBend(start, end, bend, null);
     expect(result.control1.x).toBeCloseTo(cm(1), 6);
     expect(result.control1.y).toBeCloseTo(cm(0), 6);
     expect(result.control2.x).toBeCloseTo(cm(2), 6);
@@ -88,8 +88,8 @@ describe("interaction-helpers bezier math", () => {
     const bendUp = wp(cm(1.5), cm(1));
     const bendDown = wp(cm(1.5), cm(-1));
 
-    const up = resolveBezierControlsFromBend(start, end, bendUp);
-    const down = resolveBezierControlsFromBend(start, end, bendDown);
+    const up = resolveBezierControlsFromBend(start, end, bendUp, null);
+    const down = resolveBezierControlsFromBend(start, end, bendDown, null);
 
     expect(up.control1.x).toBeCloseTo(down.control1.x, 6);
     expect(up.control2.x).toBeCloseTo(down.control2.x, 6);
@@ -102,7 +102,7 @@ describe("interaction-helpers bezier math", () => {
     const end = wp(cm(4), cm(0));
     const bend = wp(cm(2), cm(1.25));
 
-    const result = resolveBezierControlsFromBend(start, end, bend);
+    const result = resolveBezierControlsFromBend(start, end, bend, null);
     const midpoint = cubicMidpoint(start, result.control1, result.control2, result.endWorld);
 
     expect(midpoint.x).toBeCloseTo(bend.x, 6);
@@ -113,7 +113,8 @@ describe("interaction-helpers bezier math", () => {
     const template = createBezierTemplateFromBend(
       wp(cm(0), cm(0)),
       wp(cm(3), cm(0)),
-      wp(cm(1.5), cm(1))
+      wp(cm(1.5), cm(1)),
+      { lattice: null }
     );
 
     expect(template.kind).toBe("bezier");
@@ -130,7 +131,7 @@ describe("interaction-helpers bezier math", () => {
       wp(cm(0), cm(0)),
       wp(cm(3), cm(0)),
       wp(cm(1.5), cm(1)),
-      { strokeColor: "red" }
+      { strokeColor: "red", lattice: null }
     );
 
     expect(template.strokeColor).toBe("red");

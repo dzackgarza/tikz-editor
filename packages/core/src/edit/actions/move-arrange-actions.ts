@@ -5,7 +5,7 @@ import type { OptionEntry } from "../../options/types.js";
 import { evaluateTikzFigure } from "../../semantic/evaluate.js";
 import { worldPoint } from "../../coords/points.js";
 import type { WorldPoint } from "../../coords/points.js";
-import type { EditHandle } from "../../semantic/types.js";
+import { isFrameLocalCoordinateEditHandle, type EditHandle } from "../../semantic/types.js";
 import type { ScenePathShapeHint } from "../../semantic/types.js";
 import { parseCoordinateLike, parseLength } from "../../semantic/coords/parse-length.js";
 import { collectSourceWorldBounds } from "../snapping/index.js";
@@ -298,7 +298,13 @@ function applyMoveElementsUsingHandleRewrites(
     }
 
     const newWorld: WorldPoint = worldPoint(pt(handle.world.x + delta.x), pt(handle.world.y + delta.y));
-    const text = rewriteCoordinate(newWorld, handle, source);
+    const oldLocal = isFrameLocalCoordinateEditHandle(handle) ? worldToLocal(handle.world, handle.frame) : null;
+    const newLocal = isFrameLocalCoordinateEditHandle(handle) ? worldToLocal(newWorld, handle.frame) : null;
+    const unchangedLocalAxes = oldLocal && newLocal ? {
+      x: Math.abs(newLocal.x - oldLocal.x) < ARRANGE_EPSILON,
+      y: Math.abs(newLocal.y - oldLocal.y) < ARRANGE_EPSILON
+    } : undefined;
+    const text = rewriteCoordinate(newWorld, handle, source, unchangedLocalAxes);
     if (text != null) {
       pending.push({ span: handle.sourceRef.sourceSpan, text });
     } else {

@@ -11,6 +11,7 @@ export const FEATURE_IDS = [
   "pgfmath_random_functions",
   "options_structured",
   "transform_cm",
+  "transform_slant",
   "path_shading",
   "path_patterns",
   "path_shadows",

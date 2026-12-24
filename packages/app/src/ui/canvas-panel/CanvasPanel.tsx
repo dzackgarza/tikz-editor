@@ -1,9 +1,19 @@
+import { matchesCommand } from "../../settings/keybindings";
+import { pressClosedAPopup } from "../closing-press";
+import {
+  RiAlignItemLeftLine, RiCheckLine, RiDeleteBinLine, RiFileCopyLine, RiGroup2Line, RiHistoryLine, RiLayoutColumnLine, RiMagicLine, RiMoreLine,
+  RiPenNibLine, RiRoundedCorner, RiScissorsCutLine, RiTriangleLine, type RemixiconComponentType
+} from "@remixicon/react";
+import type { Statement } from "tikz-editor/ast/types";
+import type paper from "paper";
+import { lineIndentAtOffset } from "tikz-editor/edit/statement-ops";
 import {
 Suspense,
 lazy,
 memo,
 useCallback,
 useEffect,
+useImperativeHandle,
 useLayoutEffect,
 useMemo,
 useRef,
@@ -13,7 +23,8 @@ type DragEvent as ReactDragEvent,
 type KeyboardEvent as ReactKeyboardEvent,
 type MouseEvent as ReactMouseEvent,
 type PointerEvent as ReactPointerEvent,
-type SyntheticEvent as ReactSyntheticEvent
+type SyntheticEvent as ReactSyntheticEvent,
+type Ref
 } from "react";
 import { clientPoint as makeClientPoint,svgPoint as makeSvgPoint,worldPoint as makeWorldPoint,pt,px,svgBounds,viewportPoint } from "tikz-editor/coords/index";
 import {
@@ -25,14 +36,22 @@ preflightPositionNodeRelativeToAction,
 type EditAction,
 type EditActionResult
 } from "tikz-editor/edit/actions";
+import { resolveFigureCoordinateFrame } from "tikz-editor/edit/coordinate-frame";
+import { resolveEligibleExplicitPath } from "tikz-editor/edit/path-editing";
+import { ensurePointHasName } from "tikz-editor/edit/point-naming";
+import { resolvePropertyTarget } from "tikz-editor/edit/property-target";
+import { parseTikzForEdit } from "tikz-editor/edit/parse-options";
+import { applyMatrix, inverseMatrix } from "tikz-editor/semantic/transform";
 import { PT_PER_CM,formatNumber } from "tikz-editor/edit/format";
 import {
 makeForeachTemplateTargetId,
 resolvePropertyTargetFromParseResult
 } from "tikz-editor/edit/property-target";
-import type { SnapLine } from "tikz-editor/edit/snapping";
+import { collectSourceWorldBounds, snapToUnitLattice, type SnapLine } from "tikz-editor/edit/snapping";
+import { angleDeg, resolveDraggedRotateDeg } from "./rotate-handle";
 import { renderTikzToSvg } from "tikz-editor/render/index";
 import type {
+EditHandle,
 EditHandlePositioningContext,
 NodeAnchorTarget,
 SceneElement
@@ -46,14 +65,18 @@ getKnuthPlassLineRangeFromPoint
 import { createMathJaxNodeTextEngine,getActiveMathJaxOutputJax } from "tikz-editor/text/mathjax-engine";
 import type { NodeTextEngine,NodeTextLayoutKind } from "tikz-editor/text/types";
 import { useShallow } from "zustand/react/shallow";
-import type { AppMenuCommandId } from "../../app-menu";
+import { APP_MENU_COMMAND_IDS, type AppMenuCommandId } from "../../app-menu";
 import { buildCanvasContextMenuDefinition } from "../../context-menu";
 import { getSharedEditAnalysisSession,getSharedEditAnalysisView } from "../../edit-analysis-manager";
 import { getActiveEditorPlatform } from "../../platform/current";
-import { GRID_SIZE_MINOR_TARGET_PX } from "../../settings/types";
+import { DEFAULT_PEN_WIDTH_PT, GRID_SIZE_MINOR_TARGET_PX, activeSnapRules } from "../../settings/types";
 import { useSettingsStore } from "../../settings/useSettingsStore";
 import { buildSnapshotEditSourceFingerprint } from "../../source-identity";
 import { useEditorStore } from "../../store/store";
+import { useSelector } from "@xstate/react";
+import { canvasSession, changeTouches, offerIsCurrent, pathDraftRef, sameIds, setArcDraft, setFreehandResultOffer, setLockedSelection, setPathDraft, setPendingBezier, setSelectedNodeIndices, setTapDraft, setTouchNodeSelection, settleReplacedSource } from "./canvas-session";
+import { ExactRange } from "../ExactRange";
+import { strokeEnvelope, originalStrokeSchema, originalStrokes, smoothPolyline, unreadableStrokeRecords } from '../../original-ink';
 import type { CanvasDragKind,CanvasTransform } from "../../store/types";
 import { resolveBucketFillEdit } from "./bucket-fill";
 import { recordDragPatchModeFullReason } from "./drag-patch-mode-debug";
@@ -67,11 +90,30 @@ import { CanvasPanelView } from "./CanvasPanelView";
 import { useCanvasContextMenuController,useCanvasContextMenuState } from "./useCanvasContextMenus";
 import {
 appendFreehandToolPoint,
-generateFreehandToolSource
+simplifyFreehandPoints,
+sampleSelectedCurvePath,
+refitCurveRuns,
+authoredCurvePath,
+editAuthoredCurveNodes,
+type FreehandInterpretation,
+type FreehandPointerSample,
+  originalInkDrawing,
+  originalDrawingSource,
+  authoredCurveEnds,
 } from "./freehand-tool";
+import { editSemanticCurveNodes } from "./semantic-curve-edit";
+import { collectEraserStrokes, sweptStrokeIds, type EraserStroke } from "./eraser-sweep";
+import { cuttablePath, pathStatementSpan, remainingStatements, sweepCapsule, type CuttablePath } from "./partial-erase";
+import { OCCUPIED_INSETS_EVENT, occupiedInsets } from "./occupied-insets";
+import { isFingerContact, POINT_HOLD_SLOP_PX, POINT_TARGET_RADIUS_PX, resolvePointTarget, whenTapped, type PointTargetMark } from "./point-target";
+import freehandPopupCss from "./FreehandResultPopup.module.css";
+import { SelectionStrip, type StripEntry } from "./SelectionStrip";
+import { placeSelectionStrip, strokeSamples, type StripBlocker } from "./selection-strip-place";
+import { ALIGN_ITEMS, DISTRIBUTE_ITEMS, OBJECT_MENU_MORE_ITEMS } from "../../context-menu/canvas-context-menu";
 import {
 clamp,
 clientToSvgPoint,
+clientToWorldPoint,
 viewportToSvgPoint,
 viewportToWorldPoint,
 worldToSvgPoint
@@ -103,7 +145,6 @@ pathToolHasDrawableSegments,
 undoLastPathToolSegment,
 type PathToolGestureSegment
 } from "./path-tool";
-import { collectDensePathSourceIds, resolvePathSelectionHint } from "./path-selection-hint";
 import type { resolveResizeFrameForSource } from "./resize-frames";
 import { isSvgPointWithinScopeBounds } from "./scope-overlay";
 import {
@@ -119,11 +160,15 @@ type SnapDebugPoint
 import { createSourceRenderOffsetMap } from "./text-offset-map";
 import { applyTextMeasureFont,collectLogicalLineRanges,createVisualTextLayout,resolveVisualLineLeft } from "./text-visual-layout";
 import type {
+FrameMode, HandleDisplay,
 ApplyActionFeedback,
+ApplyActionWithFeedbackFn,
+EditBase,
 CanvasSnapshot,
 DragState,
 DragTooltipState,
 EditableTextTarget,
+FreehandResultOffer,
 FreehandToolDraft,
 GuideDragState,
 GuidePreview,
@@ -131,9 +176,7 @@ GuidesState,
 MagnifierState,
 NodeAnchorOverlayState,
 NodePositionLinkDisplay,
-PathToolDraft,
 PendingAddedSelection,
-PendingBezier,
 PendingTouchViewport,
 SnapDebugLogInput,
 SourceBoundsMap,
@@ -152,10 +195,11 @@ import { useCanvasSvgPatchInvalidation } from "./useCanvasSvgPatchInvalidation";
 import { useCanvasTextEditingEffects } from "./useCanvasTextEditingEffects";
 import { useCanvasToolInteractions } from "./useCanvasToolInteractions";
 import { useCanvasViewportEffects } from "./useCanvasViewportEffects";
-import { useCanvasViewportPersistence } from "./useCanvasViewportPersistence";
+import { FIRST_FIGURE_ID, useCanvasViewportPersistence } from "./useCanvasViewportPersistence";
 import { useBucketFillPreview,type BucketPreviewSession } from "./useBucketFillPreview";
 import type { ClientPoint,SvgBounds,ViewportPoint,WorldPoint } from "../coords/types";
-import { useEditorCommandRuntime,type CommandOrigin } from "../editor-command-runtime";
+import { useEditorCommandRuntime, type CommandOrigin, type CanvasCommandHandle } from "../editor-command-runtime";
+import { requestUndo } from "../../document-history";
 import {
 formatEquationText,
 type EquationNodeTarget
@@ -191,7 +235,7 @@ type SnapDebugOverlayState = {
 const EMPTY_GUIDES: GuidesState = { vertical: [], horizontal: [] };
 
 function canvasFigureContextKey(documentId: string, figureId: string | null): string {
-  return `${documentId}::${figureId ?? "none"}`;
+  return `${documentId}::${figureId ?? FIRST_FIGURE_ID}`;
 }
 
 type SnapDebugOverlayDragState =
@@ -210,10 +254,33 @@ type SnapDebugOverlayDragState =
 
 const RULER_SIZE = 24;
 const MIN_SCALE = 0.05;
+const SIMPLIFY_MAX_ESCALATION = 32;
+const SIMPLIFY_MIN_TOLERANCE_UNITS = 0.01;
+const DOUBLE_TAP_WINDOW_MS = 500;
+const DOUBLE_TAP_SLOP_PX = 60;
+
+type LatticePlanePoint = { x: number; y: number };
+
+function latticeCoordinates(source: string, parseOptions: Parameters<typeof resolveFigureCoordinateFrame>[1]): {
+  toLattice: (world: WorldPoint) => LatticePlanePoint;
+  toWorld: (lattice: LatticePlanePoint) => WorldPoint;
+} | null {
+  const frame = resolveFigureCoordinateFrame(source, parseOptions);
+  const inverse = inverseMatrix(frame);
+  if (!inverse) return null;
+  return {
+    toLattice: (world) => {
+      const local = applyMatrix(inverse, world);
+      return { x: local.x / PT_PER_CM, y: local.y / PT_PER_CM };
+    },
+    toWorld: (lattice) => applyMatrix(frame, makeWorldPoint(pt(lattice.x * PT_PER_CM), pt(lattice.y * PT_PER_CM)))
+  };
+}
 const MAX_SCALE = 20;
 const NUDGE_STEP_PT = 0.05 * PT_PER_CM;
 const NUDGE_STEP_SHIFT_PT = 0.25 * PT_PER_CM;
 const ROTATE_HANDLE_OFFSET_PX = 24;
+const EDIT_POINTS_DIM_OPACITY = 0.35;
 const LEFT_RULER_DRAG_SOURCE_WIDTH_PX = 12;
 const RESIZE_NOOP_REASON = "Resize would not change node constraints.";
 const CANVAS_DRAG_CURSOR_LOCK_CLASS = "is-dragging-canvas-cursor-lock";
@@ -668,6 +735,14 @@ function resolveFallbackTextLayoutKind(text: string, hasFixedWidth: boolean | un
   return "single-line";
 }
 
+function wholeLineSpan(source: string, span: { from: number; to: number }): { from: number; to: number } {
+  const lineStart = source.lastIndexOf("\n", span.from - 1) + 1;
+  const newline = source.indexOf("\n", span.to);
+  const lineEnd = newline === -1 ? source.length : newline;
+  if (source.slice(lineStart, span.from).trim() !== "" || source.slice(span.to, lineEnd).trim() !== "") return span;
+  return { from: lineStart, to: newline === -1 ? lineEnd : newline + 1 };
+}
+
 function expandSvgViewBox(
   viewBox: SvgViewBox,
   viewportSize: { width: number; height: number },
@@ -757,10 +832,55 @@ function computeAutoScaleForImportedTikz(
   return formatScopeScale(clampedScale);
 }
 
+function smoothFreehandPoints(points: readonly WorldPoint[], units: number): WorldPoint[] {
+  return smoothPolyline(points, units).map((point) => makeWorldPoint(pt(point.x), pt(point.y)));
+}
+
+function refitRefinement(offer: FreehandResultOffer, toleranceUnits: number, smoothing: number): FreehandInterpretation | null {
+  const toleranceWorld = toleranceUnits * PT_PER_CM;
+  const ends = offer.originalStroke ? offer.originalStroke.ends : offer.curve.ends;
+  let start = 0;
+  const runs = offer.curve.runs.map((run) => {
+    const points = smoothFreehandPoints(offer.draft.points.slice(start, run.end + 1), smoothing);
+    start = run.end;
+    return { points, straight: run.straight };
+  });
+  const fit = refitCurveRuns(runs, { toleranceWorld, ends: ends ?? {}, smoothJoints: offer.curve.autoSmooth,
+    minAnchorSpacingWorld: 12 / Math.max(offer.zoom, 0.01) });
+  if (!fit) return null;
+  return { source: fit.replace(/^\\draw/u, offer.curve.prefix), rawSource: offer.rawSource, kind: "curve" };
+}
+
+function fittedSegments(source: string): number {
+  return (source.match(/\.\.\s+controls\b|--/gu) ?? []).length;
+}
+
+function simplerRefit(offer: FreehandResultOffer, fromUnits: number, segments: number): { interpretation: FreehandInterpretation; toleranceUnits: number } | null {
+  const startUnits = Math.max(fromUnits, SIMPLIFY_MIN_TOLERANCE_UNITS);
+  for (let toleranceUnits = startUnits; toleranceUnits <= startUnits * SIMPLIFY_MAX_ESCALATION; toleranceUnits *= 2) {
+    const interpretation = refitRefinement(offer, toleranceUnits, offer.smoothing);
+    if (!interpretation) continue;
+    const count = fittedSegments(interpretation.source);
+    if (count >= 1 && count < segments) return { interpretation, toleranceUnits };
+  }
+  return null;
+}
+
+
+
+const freehandPointPattern = String.raw`\([+-]?(?:\d+(?:\.\d*)?|\.\d+),[+-]?(?:\d+(?:\.\d*)?|\.\d+)\)`;
+const simpleFreehandPathPattern = new RegExp(
+  String.raw`^\s*\\draw(?:\[[^\]]*\])?\s+${freehandPointPattern}(?:\s+\.\. controls ${freehandPointPattern} and ${freehandPointPattern} \.\. ${freehandPointPattern})+;\s*$`
+);
+
 export const CanvasPanel = memo(function CanvasPanel({
-  repeatPreviewModel = null
+  repeatPreviewModel,
+  onOpenRepeat,
+  commandHandle
 }: {
-  repeatPreviewModel?: SvgRenderModel | null;
+  commandHandle: Ref<CanvasCommandHandle>;
+  repeatPreviewModel: SvgRenderModel | null;
+  onOpenRepeat: () => void;
 }) {
   const platform = getActiveEditorPlatform();
   const [prefersNonBlinkingTextInsertionIndicator, setPrefersNonBlinkingTextInsertionIndicator] = useState(false);
@@ -774,6 +894,8 @@ export const CanvasPanel = memo(function CanvasPanel({
     snapshot,
     toolMode,
     selectedElementIds,
+    lockedElementIds,
+    activeHandleId,
     focusedScopeId,
     hoveredElementId,
     activeCanvasDragKind,
@@ -791,8 +913,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     zoomScaleRequestValue,
     showGrid,
     showTransparencyGrid,
-    snapModes,
-    freehandSmoothingPx,
     bucketFillColor,
     selectedAddShape,
     selectedAddMatrixRows,
@@ -814,6 +934,8 @@ export const CanvasPanel = memo(function CanvasPanel({
     snapshot: s.snapshot,
     toolMode: s.toolMode,
     selectedElementIds: s.selectedElementIds,
+    lockedElementIds: s.lockedElementIds,
+    activeHandleId: s.activeHandleId,
     focusedScopeId: s.focusedScopeId,
     hoveredElementId: s.hoveredElementId,
     activeCanvasDragKind: s.activeCanvasDragKind,
@@ -831,8 +953,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     zoomScaleRequestValue: s.zoomScaleRequestValue,
     showGrid: s.showGrid,
     showTransparencyGrid: s.showTransparencyGrid,
-    snapModes: s.snapModes,
-    freehandSmoothingPx: s.freehandSmoothingPx,
     bucketFillColor: s.bucketFillColor,
     selectedAddShape: s.selectedAddShape,
     selectedAddMatrixRows: s.selectedAddMatrixRows,
@@ -845,8 +965,10 @@ export const CanvasPanel = memo(function CanvasPanel({
     showDevPanel: s.showDevPanel,
     dispatch: s.dispatch
   })));
-  const { gridSize, handleSizePx, zoomSpeed, snapHapticsEnabled, mathJaxFont } = useSettingsStore(useShallow((s) => ({
+  const { latticeLock, snapObjects, snapAlignment } = useSettingsStore(useShallow((s) => activeSnapRules(s.settings.canvas)));
+  const { gridSize, gridOpacity, handleSizePx, zoomSpeed, snapHapticsEnabled, mathJaxFont } = useSettingsStore(useShallow((s) => ({
     gridSize: s.settings.canvas.gridSize,
+    gridOpacity: s.settings.canvas.gridOpacity,
     handleSizePx: s.settings.canvas.handleSizePx,
     zoomSpeed: s.settings.canvas.zoomSpeed,
     snapHapticsEnabled: s.settings.canvas.snapHapticsEnabled,
@@ -889,41 +1011,185 @@ export const CanvasPanel = memo(function CanvasPanel({
   const [guidePreview, setGuidePreview] = useState<GuidePreview | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const svgResult = useMemo(() => {
-    if (!baseSvgResult || showDocumentBounds) {
+    if (!baseSvgResult) {
       return baseSvgResult;
     }
     return {
       ...baseSvgResult,
       viewBox: expandSvgViewBox(baseSvgResult.viewBox, viewportSize, canvasTransform.scale)
     };
-  }, [baseSvgResult, canvasTransform.scale, showDocumentBounds, viewportSize]);
+  }, [baseSvgResult, canvasTransform.scale, viewportSize]);
+  const hiddenElementIds = useEditorStore((s) => s.hiddenElementIds);
   const svgModel = useMemo(() => {
     if (!baseSvgModel || !svgResult) {
       return baseSvgModel;
     }
-    if (baseSvgModel.viewBox === svgResult.viewBox) {
+    const parts = hiddenElementIds.size === 0 ? baseSvgModel.parts : baseSvgModel.parts.filter((part) => !hiddenElementIds.has(part.sourceId));
+    if (baseSvgModel.viewBox === svgResult.viewBox && parts === baseSvgModel.parts) {
       return baseSvgModel;
     }
     return {
       ...baseSvgModel,
-      viewBox: svgResult.viewBox
+      viewBox: svgResult.viewBox,
+      parts
     };
-  }, [baseSvgModel, svgResult]);
+  }, [baseSvgModel, hiddenElementIds, svgResult]);
   const [toolCursorWorld, setToolCursorWorld] = useState<WorldPoint | null>(null);
   const [magnifierState, setMagnifierState] = useState<MagnifierState | null>(null);
-  const [pathDraft, setPathDraft] = useState<PathToolDraft | null>(null);
-  const [freehandDraft, setFreehandDraft] = useState<FreehandToolDraft | null>(null);
+  const [freehandDraft, setFreehandDraftState] = useState<FreehandToolDraft | null>(null);
+  const freehandDraftRef = useRef<FreehandToolDraft | null>(null);
+  const [settlingInk, setSettlingInk] = useState<readonly FreehandToolDraft[]>([]);
+  useEffect(() => {
+    if (settlingInk.length > 0 && snapshot.source === source) setSettlingInk([]);
+  }, [settlingInk, snapshot.source, source]);
+  const strokeInsertionRef = useRef<{ source: string; documentId: string; activeFigureId: string | null; insertionOffset: number; figureEnd: number;
+    inverse: NonNullable<ReturnType<typeof inverseMatrix>> } | null>(null);
+  const setFreehandDraft = useCallback<StateSetter<FreehandToolDraft | null>>((update) => {
+    const next = typeof update === "function" ? update(freehandDraftRef.current) : update;
+    freehandDraftRef.current = next;
+    setFreehandDraftState(next);
+  }, []);
+  const [hoveredHandleId, setHoveredHandleId] = useState<string | null>(null);
+  const session = useSelector(canvasSession, (snapshot) => snapshot);
+  const { construction, curve, refinement: freehandResultOffer } = session.context;
+  const pathDraft = construction?.kind === "path" ? construction.draft : null;
+  const pendingBezier = construction?.kind === "bezier" ? construction.draft : null;
+  const arcDraft = construction?.kind === "arc" ? construction.draft : null;
+  const tapDraft = construction?.kind === "taps" ? construction.draft : null;
+  const { points: selectedNodeIndices, touchMultiple: touchNodeSelection } = curve;
+  const { lockedSelection } = session.context;
+  const heldSelection = lockedSelection ?? (session.matches({ work: { objects: "editingPoints" } }) ? selectedElementIds : null);
+  const autoSmoothNodes = useSettingsStore((state) => state.settings.canvas.freehandAutoSmoothNodes);
+  const simplificationUnits = useSettingsStore((state) => state.settings.canvas.freehandSimplificationUnits);
+
+  useEffect(() => {
+    const offer = canvasSession.getSnapshot().context.refinement;
+    if (offer && (offer.sourceRevision !== sourceRevision || offer.documentId !== activeDocumentId)) setFreehandResultOffer(null);
+  }, [activeDocumentId, sourceRevision]);
+  const editParseOptions = useMemo(
+    () => ({
+      activeFigureId:
+        activeFigureId ?? (snapshot.figures.length > 1 ? null : undefined),
+      analysisView: getSharedEditAnalysisView({
+        documentId: activeDocumentId,
+        sourceRevision,
+        source,
+        activeFigureId,
+        snapshot
+      }),
+      analysisSession: getSharedEditAnalysisSession()
+    }),
+    [activeDocumentId, activeFigureId, snapshot, source, sourceRevision]
+  );
+
+  const selectedCurve = useMemo(() => {
+    if (snapshot.source !== source || selectedElementIds.size !== 1) return null;
+    const selectedId = [...selectedElementIds][0];
+    if (lockedElementIds.has(selectedId)) return null;
+    const path = snapshot.scene?.elements.find((element) => element.sourceRef.sourceId === selectedId);
+    if (path?.kind !== "Path" || resolveEligibleExplicitPath(source, selectedId, editParseOptions).kind !== "eligible") return null;
+    const handles = snapshot.editHandles.filter((handle) => handle.kind === "path-point" && handle.sourceRef.sourceId === selectedId)
+      .sort((left, right) => left.sourceRef.sourceSpan.from - right.sourceRef.sourceSpan.from);
+    if (handles.length === 0) return null;
+    const from = path.sourceRef.sourceSpan.from;
+    return { path, from, original: source.slice(from, path.sourceRef.sourceSpan.to), handles };
+  }, [editParseOptions, lockedElementIds, selectedElementIds, snapshot.editHandles, snapshot.scene, snapshot.source, source]);
+  const selectedPathForFit = useMemo(() => {
+    if (!selectedCurve || !simpleFreehandPathPattern.test(selectedCurve.original)) return null;
+    const sourcePath = authoredCurvePath(selectedCurve.path, selectedCurve.original);
+    return sourcePath ? { ...selectedCurve, sourcePath } : null;
+  }, [selectedCurve]);
+  const simplifiableCurve = useMemo(() => {
+    if (!selectedCurve) return null;
+    const { transform, commands } = selectedCurve.path;
+    const local = sampleSelectedCurvePath({ ...selectedCurve.path, transform: undefined }, 1);
+    const segments = commands.filter((command) => command.kind !== "M").length;
+    if (!local || segments < 2) return null;
+    const { points } = local.draft;
+    const drawn = transform ? points.map((point) => applyMatrix(transform, point)) : points;
+    return { ...selectedCurve, drawn, runs: local.runs, segments };
+  }, [selectedCurve]);
+  const { replaced } = session.context;
+  useEffect(() => {
+    if (!replaced) return;
+    if (replaced.source !== source) { settleReplacedSource(); return; }
+    if (snapshot.source !== source) return;
+    settleReplacedSource();
+    const { changed } = replaced;
+    if (changed === null) { setSelectedNodeIndices(new Set()); return; }
+    if (!selectedCurve || !curve.touchMultiple) return;
+    const touched = (handle: EditHandle) => changed.some((range) => changeTouches(handle.sourceRef.sourceSpan, range));
+    const anchorIndex = new Map(selectedCurve.handles.map((handle, index) => [handle.id, index]));
+    const chosen = new Set(selectedCurve.handles.flatMap((handle, index) => touched(handle) ? [index] : []));
+    if (chosen.size === 0) {
+      const handles = snapshot.editHandles.filter((handle) => handle.sourceRef.sourceId === selectedCurve.path.sourceRef.sourceId)
+        .sort((left, right) => left.sourceRef.sourceSpan.from - right.sourceRef.sourceSpan.from);
+      handles.forEach((handle, index) => {
+        if ((handle.kind !== "path-control" && handle.kind !== "path-bend") || !touched(handle)) return;
+        for (const neighbor of [handles[index - 1], handles[index + 1]]) {
+          const anchor = neighbor && anchorIndex.get(neighbor.id);
+          if (anchor !== undefined) chosen.add(anchor);
+        }
+      });
+    }
+    if (chosen.size > 0) setSelectedNodeIndices(chosen);
+  }, [curve.touchMultiple, replaced, selectedCurve, snapshot.editHandles, snapshot.source, source]);
+  const contextualControlHandleIds = useMemo(() => {
+    const relevant = new Set<string>();
+    const sourceId = selectedCurve?.path.sourceRef.sourceId;
+    const handles = snapshot.editHandles.filter((handle) => handle.sourceRef.sourceId === sourceId)
+      .sort((left, right) => left.sourceRef.sourceSpan.from - right.sourceRef.sourceSpan.from);
+    let nodeIndex = -1;
+    handles.forEach((handle, index) => {
+      if (handle.kind === "path-point") nodeIndex++;
+      if (handle.id !== activeHandleId && !(handle.kind === "path-point" && selectedNodeIndices.has(nodeIndex))) return;
+      if (handle.kind === "path-control" || handle.kind === "path-bend") relevant.add(handle.id);
+      for (const neighbor of [handles[index - 1], handles[index + 1]]) {
+        if (neighbor?.kind === "path-control" || neighbor?.kind === "path-bend") relevant.add(neighbor.id);
+      }
+    });
+    return relevant;
+  }, [activeHandleId, selectedNodeIndices, selectedCurve, snapshot.editHandles]);
   const [pathSegmentDraft, setPathSegmentDraft] = useState<Extract<DragState, { kind: "tool-path-segment" }> | null>(null);
   const [toolDraft, setToolDraft] = useState<Extract<DragState, { kind: "tool-create" }> | null>(null);
   const [bezierBendDraft, setBezierBendDraft] = useState<Extract<DragState, { kind: "tool-bezier-bend" }> | null>(null);
-  const [pendingBezier, setPendingBezier] = useState<PendingBezier | null>(null);
+  const [frameMode, setFrameMode] = useState<FrameMode>("scale");
+  useEffect(() => { setFrameMode("scale"); }, [selectedElementIds]);
+  const pendingFrameToggleRef = useRef<number | null>(null);
+  const cancelPendingFrameToggle = useCallback(() => {
+    if (pendingFrameToggleRef.current === null) return false;
+    window.clearTimeout(pendingFrameToggleRef.current);
+    pendingFrameToggleRef.current = null;
+    return true;
+  }, []);
+  useEffect(() => {
+    window.addEventListener("dblclick", cancelPendingFrameToggle, true);
+    return () => { window.removeEventListener("dblclick", cancelPendingFrameToggle, true); cancelPendingFrameToggle(); };
+  }, [cancelPendingFrameToggle]);
+  const handleSelectedElementPress = useCallback((press: Pick<PointerEvent, "pointerId" | "clientX" | "clientY" | "timeStamp">) => {
+    if (cancelPendingFrameToggle()) return;
+    whenTapped(press, useSettingsStore.getState().settings.canvas.pointMoveHoldMs, () => {
+      pendingFrameToggleRef.current = window.setTimeout(() => {
+        pendingFrameToggleRef.current = null;
+        setFrameMode((current) => current === "scale" ? "rotate-shear" : "scale");
+      }, DOUBLE_TAP_WINDOW_MS);
+    });
+  }, [cancelPendingFrameToggle]);
+  const lastTapRef = useRef<{ target: string; at: number; x: number; y: number } | null>(null);
+  const completesDoubleTap = useCallback((target: string, tap: { timeStamp: number; clientX: number; clientY: number }) => {
+    const last = lastTapRef.current;
+    const double = last !== null && last.target === target && tap.timeStamp - last.at <= DOUBLE_TAP_WINDOW_MS &&
+      Math.hypot(tap.clientX - last.x, tap.clientY - last.y) <= DOUBLE_TAP_SLOP_PX;
+    lastTapRef.current = double ? null : { target, at: tap.timeStamp, x: tap.clientX, y: tap.clientY };
+    return double;
+  }, []);
   const [marqueeDraft, setMarqueeDraft] = useState<Extract<DragState, { kind: "marquee" }> | null>(null);
   const [nodeAnchorOverlay, setNodeAnchorOverlay] = useState<NodeAnchorOverlayState | null>(null);
   const [canvasTextEditState, setCanvasTextEditState] = useState(INITIAL_CANVAS_TEXT_EDIT_STATE);
   const canvasTextEditStateRef = useRef(INITIAL_CANVAS_TEXT_EDIT_STATE);
   const textEditingSession = canvasTextEditState.session;
   const textSelectionOverlay = canvasTextEditState.selectionOverlay;
-  const [pendingAdornmentTextEditTargetId, setPendingAdornmentTextEditTargetId] = useState<string | null>(null);
+  const [pendingTextEditTargetId, setPendingTextEditTargetId] = useState<string | null>(null);
   const [pendingNodePositionTargetPick, setPendingNodePositionTargetPick] = useState<{ nodeSourceId: string } | null>(null);
   const suppressNodeAnchorClickRef = useRef(false);
   const [pendingNodePositionAnchorHoverSourceId, setPendingNodePositionAnchorHoverSourceId] = useState<string | null>(null);
@@ -933,26 +1199,13 @@ export const CanvasPanel = memo(function CanvasPanel({
   const contextMenus = useCanvasContextMenuState();
   const { contextMenuState, setContextMenuState, contextMenuContextRef, contextMenuHandleIdOverride } = contextMenus;
   const [equationModalTarget, setEquationModalTarget] = useState<EquationNodeTarget | null>(null);
-  const [expandedDensePathSourceId, setExpandedDensePathSourceId] = useState<string | null>(null);
-  const fitToContentModeActiveRef = useRef(fitToContentModeActive);
-  const applyActionWithFeedbackRef = useRef<((
-    action: EditAction,
-    historyMergeKey?: string,
-    sourceOverride?: string
-  ) => ApplyActionFeedback) | null>(null);
+  const applyActionWithFeedbackRef = useRef<ApplyActionWithFeedbackFn | null>(null);
   const clearPendingNodePositionTargetPick = useCallback(() => {
     suppressNodeAnchorClickRef.current = false;
     setPendingNodePositionTargetPick(null);
     setPendingNodePositionAnchorHoverSourceId(null);
     setNodeAnchorOverlay(null);
   }, []);
-  const setFitToContentModeActive = useCallback(
-    (active: boolean) => {
-      fitToContentModeActiveRef.current = active;
-      dispatch({ type: "SET_FIT_TO_CONTENT_MODE", active });
-    },
-    [dispatch]
-  );
   const bucketPreviewSessionRef = useRef<BucketPreviewSession | null>(null);
 
   useEffect(() => {
@@ -1002,10 +1255,20 @@ export const CanvasPanel = memo(function CanvasPanel({
     canvasTextEditStateRef.current = canvasTextEditState;
   }, [canvasTextEditState]);
 
+  const emptiedTextRef = useRef<{
+    sourceId: string;
+    step: NonNullable<ReturnType<typeof useEditorStore.getState>["lastStep"]>;
+  } | null>(null);
+
   const dispatchCanvasTextEditAction = useCallback((action: CanvasTextEditAction) => {
+    const ended = canvasTextEditStateRef.current.session;
     const reduced = reduceCanvasTextEdit(canvasTextEditStateRef.current, action);
     canvasTextEditStateRef.current = reduced.state;
     setCanvasTextEditState(reduced.state);
+    if (ended !== null && ended.sourceId !== reduced.state.session?.sourceId && ended.text.trimEnd() === "") {
+      const step = useEditorStore.getState().lastStep;
+      if (step?.mergeKey === ended.historyMergeKey) emptiedTextRef.current = { sourceId: ended.sourceId, step };
+    }
     for (const effect of reduced.effects) {
       if (effect.type !== "apply_source_patch") {
         continue;
@@ -1046,22 +1309,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     };
   }, [activeCanvasTextEditSourceId, dispatch]);
 
-  const editParseOptions = useMemo(
-    () => ({
-      activeFigureId:
-        activeFigureId ?? (snapshot.figures.length > 1 ? null : undefined),
-      analysisView: getSharedEditAnalysisView({
-        documentId: activeDocumentId,
-        sourceRevision,
-        source,
-        activeFigureId,
-        snapshot
-      }),
-      analysisSession: getSharedEditAnalysisSession()
-    }),
-    [activeDocumentId, activeFigureId, snapshot, source, sourceRevision]
-  );
-
   const canvasCommandStateRef = useRef<{
     source: string;
     selectedElementIds: ReadonlySet<string>;
@@ -1099,7 +1346,7 @@ export const CanvasPanel = memo(function CanvasPanel({
       type: "APPLY_EDIT_ACTION",
       action: result.action
     });
-    setPendingAdornmentTextEditTargetId(result.pendingTextTargetId);
+    setPendingTextEditTargetId(result.pendingTextTargetId);
   }, [contextMenuContextRef, dispatch]);
   const handlePositionNodeRelativeToCommand = useCallback(() => {
     const state = canvasCommandStateRef.current;
@@ -1132,9 +1379,12 @@ export const CanvasPanel = memo(function CanvasPanel({
     onAddNodeAdornment: handleAddNodeAdornmentCommand,
     onPositionNodeRelativeTo: handlePositionNodeRelativeToCommand,
     onConvertNodePositionToAbsolute: handleConvertNodePositionToAbsoluteCommand,
+    onSimplifySelectedPath: simplifiableCurve ? () => { simplifySelectedPath(); } : undefined,
     onOpenEditEquation: handleOpenEditEquationCommand,
+    onOpenRepeat,
     activeHandleIdOverride: contextMenuHandleIdOverride
   });
+  useImperativeHandle(commandHandle, () => ({ runCommand: commandRuntime.runCommand }), [commandRuntime]);
 
   const dispatchCanvasTransform = useCallback(
     (transform: CanvasTransform) => {
@@ -1156,16 +1406,26 @@ export const CanvasPanel = memo(function CanvasPanel({
   const interactionSvgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const suppressNextBackgroundClickRef = useRef(false);
-  const pathDraftRef = useRef<PathToolDraft | null>(null);
-  const freehandDraftRef = useRef<FreehandToolDraft | null>(null);
   const previousCanvasContextKeyRef = useRef(canvasFigureContextKey(activeDocumentId, activeFigureId));
   const pendingAddedSelectionRef = useRef<PendingAddedSelection | null>(null);
   const canvasTransformRef = useRef(canvasTransform);
+  const autoViewRef = useRef<CanvasTransform | null>(null);
   const selectedElementIdsRef = useRef(selectedElementIds);
   const svgResultRef = useRef(svgResult);
   const sourceBoundsSvgRef = useRef<SourceBoundsMap>(new Map<string, SvgBounds>());
   const liveResizeFramesRef = useRef(new Map<string, ReturnType<typeof resolveResizeFrameForSource>>());
   const previousViewBoxRef = useRef<SvgViewBox | null>(null);
+  const fitToContentModeActiveRef = useRef(fitToContentModeActive);
+  fitToContentModeActiveRef.current = fitToContentModeActive;
+  const setFitToContentModeActive = useCallback((active: boolean) => {
+    fitToContentModeActiveRef.current = active;
+    dispatch({ type: "SET_FIT_TO_CONTENT_MODE", active });
+  }, [dispatch]);
+  const navigateCanvas = useCallback((transform: CanvasTransform) => {
+    if (fitToContentModeActiveRef.current) setFitToContentModeActive(false);
+    autoViewRef.current = null;
+    dispatchCanvasTransform(transform);
+  }, [dispatchCanvasTransform, setFitToContentModeActive]);
   const guideDragRef = useRef<GuideDragState | null>(null);
   const snapDebugDragRef = useRef<SnapDebugOverlayDragState | null>(null);
   const textEngineRef = useRef<NodeTextEngine | null>(null);
@@ -1235,9 +1495,24 @@ export const CanvasPanel = memo(function CanvasPanel({
       return { element, transform };
     });
   }, [pathAttachedNodePreview, snapshot.source]);
+
+  const editedCurveIds = session.matches({ work: { objects: "editingPoints" } }) ? selectedElementIds : null;
+  useEffect(() => {
+    const host = svgLayerHostRef.current;
+    if (!host || !editedCurveIds) return;
+    const objects = Array.from(host.querySelectorAll<SVGElement>("[data-source-id]"));
+    const edited = objects.filter((element) => editedCurveIds.has(element.getAttribute("data-source-id") ?? ""));
+    const dimmed: Array<{ element: SVGElement; opacity: string }> = [];
+    for (const element of objects) {
+      if (edited.some((curve) => curve.contains(element) || element.contains(curve))) continue;
+      if (dimmed.some((entry) => entry.element.contains(element))) continue;
+      dimmed.push({ element, opacity: element.style.opacity });
+      element.style.opacity = String(EDIT_POINTS_DIM_OPACITY);
+    }
+    return () => { for (const entry of dimmed) entry.element.style.opacity = entry.opacity; };
+  }, [editedCurveIds, svgResult]);
   const pendingTouchViewportRef = useRef<PendingTouchViewport | null>(null);
 
-  // Cache viewport boundary once on drag-start, clear on drag-end (avoids getBoundingClientRect per frame)
   if (dragTooltip && !dragTooltipBoundaryRef.current && viewportRef.current) {
     const r = viewportRef.current.getBoundingClientRect();
     dragTooltipBoundaryRef.current = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
@@ -1264,10 +1539,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     },
     [setActiveCanvasDragKind]
   );
-
-  useEffect(() => {
-    pathDraftRef.current = pathDraft;
-  }, [pathDraft]);
 
   useLayoutEffect(() => {
     const nextContextKey = canvasFigureContextKey(activeDocumentId, activeFigureId);
@@ -1298,9 +1569,8 @@ export const CanvasPanel = memo(function CanvasPanel({
     setPendingBezier(null);
     setMarqueeDraft(null);
     setMagnifierState(null);
-    setPendingAdornmentTextEditTargetId(null);
+    setPendingTextEditTargetId(null);
     setPathAttachedNodePreview(null);
-    setExpandedDensePathSourceId(null);
     setToolCursorWorld(null);
     setNodeAnchorOverlay(null);
     setSnapLines([]);
@@ -1318,12 +1588,9 @@ export const CanvasPanel = memo(function CanvasPanel({
     closeTextEditingSession,
     dispatch,
     setContextMenuState,
-    setDragState
+    setDragState,
+    setFreehandDraft
   ]);
-
-  useEffect(() => {
-    freehandDraftRef.current = freehandDraft;
-  }, [freehandDraft]);
 
   const logSnapDebug = useCallback(
     (input: SnapDebugLogInput) => {
@@ -1508,55 +1775,6 @@ export const CanvasPanel = memo(function CanvasPanel({
       clampSnapDebugOverlayRect(current, viewportSize.width, viewportSize.height)
     );
   }, [showDevPanel, viewportSize.height, viewportSize.width]);
-
-  const densePathSourceIds = useMemo(() => {
-    return collectDensePathSourceIds(snapshot.scene?.elements);
-  }, [snapshot.scene]);
-
-  const collapsedDensePathSourceIds = useMemo(() => {
-    const collapsed = new Set<string>();
-    if (toolMode !== "select") {
-      return collapsed;
-    }
-    for (const sourceId of selectedElementIds) {
-      if (densePathSourceIds.has(sourceId) && sourceId !== expandedDensePathSourceId) {
-        collapsed.add(sourceId);
-      }
-    }
-    return collapsed;
-  }, [densePathSourceIds, expandedDensePathSourceId, selectedElementIds, toolMode]);
-
-  const pathSelectionHint = useMemo(() => {
-    if (
-      warning != null ||
-      toolMode !== "select" ||
-      activeCanvasDragKind != null ||
-      activeSourceScrubSourceId != null ||
-      snapshot.source !== source
-    ) {
-      return null;
-    }
-    return resolvePathSelectionHint({
-      source,
-      selectedElementIds,
-      editHandles: snapshot.editHandles,
-      elements: snapshot.scene?.elements,
-      collapsedDensePathSourceIds,
-      parseOptions: editParseOptions
-    });
-  }, [
-    activeCanvasDragKind,
-    activeSourceScrubSourceId,
-    collapsedDensePathSourceIds,
-    editParseOptions,
-    selectedElementIds,
-    snapshot.editHandles,
-    snapshot.scene,
-    snapshot.source,
-    source,
-    toolMode,
-    warning
-  ]);
 
   const pendingNodePositionTargetAnchors = useMemo(
     () =>
@@ -1751,21 +1969,12 @@ export const CanvasPanel = memo(function CanvasPanel({
     snapshot
   ]);
 
-  const nodePositionSelectionHint = pendingNodePositionTargetPick
-    ? "Select a named node to position relative to. Esc cancels."
-    : null;
-  const canvasSelectionHint = nodePositionSelectionHint ?? pathSelectionHint;
-
   useEffect(() => {
     if (!pendingNodePositionTargetPick) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      const isUndo =
-        (event.ctrlKey || event.metaKey) &&
-        !event.shiftKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "z";
+      const isUndo = matchesCommand(APP_MENU_COMMAND_IDS.UNDO, event, useSettingsStore.getState().settings.keybindings);
       if (event.key !== "Escape" && !isUndo) {
         return;
       }
@@ -1776,16 +1985,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     window.addEventListener("keydown", handleKeyDown, true);
     return () => { window.removeEventListener("keydown", handleKeyDown, true); };
   }, [clearPendingNodePositionTargetPick, pendingNodePositionTargetPick]);
-
-  useEffect(() => {
-    dispatch({ type: "SET_CANVAS_STATUS_HINT", hint: canvasSelectionHint });
-  }, [canvasSelectionHint, dispatch]);
-
-  useEffect(() => {
-    return () => {
-      dispatch({ type: "SET_CANVAS_STATUS_HINT", hint: null });
-    };
-  }, [dispatch]);
 
   const {
     nodeAnchorTargets,
@@ -1810,21 +2009,63 @@ export const CanvasPanel = memo(function CanvasPanel({
   } = useCanvasSelectionDerivedState({
     snapshot,
     selectedElementIds,
-    collapsedDensePathSourceIds,
     svgResult,
     canvasTransform,
     marqueeDraft,
     toolMode,
+    frameMode,
     viewportSize,
     ROTATE_HANDLE_OFFSET_PX
   });
 
+  const selectedOriginal = useMemo(() => {
+    if (snapshot.source !== source || selectedElementIds.size !== 1) return null;
+    const selectedId = [...selectedElementIds][0];
+    const find = (items: readonly Statement[]): Statement | null => {
+      for (const statement of items) {
+        if (statement.id === selectedId) return statement;
+        if (statement.kind === "Scope") { const inner = find(statement.body); if (inner) return inner; }
+      }
+      return null;
+    };
+    const statement = find(snapshot.parseResult?.figure.body ?? []);
+    if (!statement) return null;
+    const entries = originalStrokes(source).filter(entry => statement.span.from >= entry.drawingFrom && statement.span.to <= entry.drawingTo);
+    return entries.length === 1 ? entries[0] : null;
+  }, [selectedElementIds, snapshot.parseResult, snapshot.source, source]);
+  const unreadableStrokeWarning = useMemo(() => {
+    const unreadable = unreadableStrokeRecords(source);
+    if (unreadable.length === 0) return null;
+    const line = source.slice(0, unreadable[0].from).split("\n").length;
+    return `${unreadable.length} stroke record${unreadable.length === 1 ? "" : "s"} cannot be read (line ${line}: ${unreadable[0].reason}). The drawing stays in the figure as ordinary paths, and the record stays in the source.`;
+  }, [source]);
+
   canvasTransformRef.current = canvasTransform;
   selectedElementIdsRef.current = selectedElementIds;
   svgResultRef.current = svgResult;
-  fitToContentModeActiveRef.current = fitToContentModeActive;
   sourceBoundsSvgRef.current = sourceBoundsSvg;
   liveResizeFramesRef.current = resizeFramesBySource;
+
+  const formatFigureCoordinate = (value: number): string => String(Number(value.toFixed(2)));
+  const [pointerPosition, setPointerPosition] = useState("");
+  useEffect(() => {
+    function onPointerMove(event: PointerEvent) {
+      const viewport = viewportRef.current?.getBoundingClientRect();
+      const svg = interactionSvgRef.current;
+      const viewBox = svgResultRef.current?.viewBox;
+      if (!viewport || !svg || !viewBox) return;
+      const inside = event.clientX >= viewport.left && event.clientX <= viewport.right &&
+        event.clientY >= viewport.top && event.clientY <= viewport.bottom;
+      let next = "";
+      if (inside) {
+        const world = clientToWorldPoint(makeClientPoint(px(event.clientX), px(event.clientY)), svg, viewBox);
+        if (world) next = `${formatFigureCoordinate(world.x / PT_PER_CM)}, ${formatFigureCoordinate(world.y / PT_PER_CM)}`;
+      }
+      setPointerPosition((current) => (current === next ? current : next));
+    }
+    window.addEventListener("pointermove", onPointerMove);
+    return () => window.removeEventListener("pointermove", onPointerMove);
+  }, []);
 
   const {
     snapGuideInput,
@@ -1838,16 +2079,22 @@ export const CanvasPanel = memo(function CanvasPanel({
     onTopRulerPointerDown,
     onLeftRulerPointerDown
   } = useCanvasGuidesAndRulers({
+    source,
+    parseOptions: editParseOptions,
     showGuides,
     guides,
     guidePreview,
-    snapModes,
+    latticeLock,
+    snapObjects,
+    snapAlignment,
     gridMinorTargetPx,
     canvasTransform,
     svgResult,
     visibleRanges,
     showGrid,
+    showRulers,
     viewportRef,
+    topRulerRef,
     svgResultRef,
     canvasTransformRef,
     guideDragRef,
@@ -1857,44 +2104,52 @@ export const CanvasPanel = memo(function CanvasPanel({
 
   const { toolPreview } = useCanvasDerivedState({
     svgResult,
+    latticeLock,
+    latticeTransform: snapSettingsPatch.latticeTransform,
     toolMode,
     toolDraft,
     toolCursorWorld,
     selectedAddShape,
     freehandDraft,
-    freehandSmoothingPx,
+    settlingInk,
     pathDraft,
     pathSegmentDraft,
     pendingBezier,
+    arcDraft,
+    tapDraft,
     bezierBendDraft,
     canvasTransform
   });
 
-  const { maxZoomScale } = useCanvasViewportPersistence({
+  const { maxZoomScale, viewReady } = useCanvasViewportPersistence({
+    fitToContentModeActive,
+    fitToContentModeActiveRef,
+    setFitToContentModeActive,
+    activeCanvasDragKind,
+    activeSourceScrubSourceId,
+    snapshotSource: snapshot.source,
+    source,
+    lastEditChangeToken,
+    coordinateFrame: snapSettingsPatch.latticeTransform,
+    contentBounds: snapshot.scene?.bounds,
     baseSvgResult,
     svgResult,
     viewportSize,
+    previousViewBoxRef,
     dispatch,
     dispatchCanvasTransform,
     activeDocumentId,
     activeFigureId,
     tabOrder,
     canvasTransform,
-    fitToContentModeActive,
-    fitToContentModeActiveRef,
-    setFitToContentModeActive,
     viewportRef,
     canvasTransformRef,
+    autoViewRef,
     fitToContentRequestToken,
     zoomRequestToken,
     zoomRequestDirection,
     zoomScaleRequestToken,
     zoomScaleRequestValue,
-    activeCanvasDragKind,
-    activeSourceScrubSourceId,
-    snapshotSource: snapshot.source,
-    source,
-    lastEditChangeToken,
     MIN_SCALE,
     MAX_SCALE
   });
@@ -1921,15 +2176,18 @@ export const CanvasPanel = memo(function CanvasPanel({
   );
 
   const applyActionWithFeedback = useCallback(
-    (action: EditAction, historyMergeKey?: string, sourceOverride?: string): ApplyActionFeedback => {
-      const sourceForEdit = sourceOverride ?? source;
-      const sourceFingerprint = buildSnapshotEditSourceFingerprint({
-        documentId: activeDocumentId,
-        sourceRevision,
-        sourceLength: sourceForEdit.length,
-        sourceRefs: snapshot.editHandles.map((handle) => handle.sourceRef)
-      });
-      const result = applyEditAction(sourceForEdit, snapshot.editHandles, action, {
+    (action: EditAction, historyMergeKey?: string, base?: EditBase, recordInHistory?: boolean): ApplyActionFeedback => {
+      const sourceForEdit = base?.source ?? source;
+      const editHandles = base?.editHandles ?? snapshot.editHandles;
+      const sourceFingerprint = base?.editHandles
+        ? base.editHandles.find((handle) => handle.sourceRef.sourceFingerprint)?.sourceRef.sourceFingerprint
+        : buildSnapshotEditSourceFingerprint({
+            documentId: activeDocumentId,
+            sourceRevision,
+            sourceLength: sourceForEdit.length,
+            sourceRefs: editHandles.map((handle) => handle.sourceRef)
+          });
+      const result = applyEditAction(sourceForEdit, editHandles, action, {
         evaluateOptions: { sourceFingerprint, textEngine: textEngineRef.current },
         parseOptions: { ...editParseOptions, propertyWriteMode: "drag-frame", sourceFingerprint }
       });
@@ -1940,13 +2198,15 @@ export const CanvasPanel = memo(function CanvasPanel({
           setWarning(`${result.reason} (${skippedCount} handle${skippedCount === 1 ? "" : "s"} skipped)`);
         }
 
-        const sourceChanged = result.newSource !== sourceForEdit;
+        const sourceChanged = result.newSource !== (base?.editHandles ? source : sourceForEdit);
         if (sourceChanged) {
           dispatch({
             type: "APPLY_EDIT_ACTION",
             action,
             historyMergeKey,
+            recordInHistory,
             precomputedSource: sourceForEdit,
+            precomputedAgainstGestureBase: base?.editHandles != null,
             precomputedResult: result
           });
         }
@@ -1975,18 +2235,318 @@ export const CanvasPanel = memo(function CanvasPanel({
     },
     [activeDocumentId, dispatch, editParseOptions, source, sourceRevision, snapshot.editHandles]
   );
+
+  const [transformPreview, setTransformPreview] = useState<WorldPoint[] | null>(null);
+  const handleGroupScalePointerDown = useCallback((event: ReactPointerEvent<SVGElement>, cornerWorld: WorldPoint, pivotWorld: WorldPoint) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const svg = interactionSvgRef.current;
+    const viewBox = svgResult?.viewBox;
+    if (!svg || !viewBox) return;
+    const elementIds = [...selectedElementIds];
+    const latticeTransform = snapSettingsPatch.latticeTransform;
+    const axis = { x: cornerWorld.x - pivotWorld.x, y: cornerWorld.y - pivotWorld.y };
+    const axisLengthSquared = axis.x * axis.x + axis.y * axis.y;
+    if (axisLengthSquared <= 1e-9) return;
+    const factorAt = (clientX: number, clientY: number): number | null => {
+      const raw = clientToWorldPoint(makeClientPoint(px(clientX), px(clientY)), svg, viewBox);
+      if (!raw) return null;
+      const world = latticeLock ? snapToUnitLattice(raw, latticeTransform) : raw;
+      return Math.max(0.05, ((world.x - pivotWorld.x) * axis.x + (world.y - pivotWorld.y) * axis.y) / axisLengthSquared);
+    };
+    const pointerId = event.pointerId;
+    const stopListening = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.stopPropagation();
+      const factor = factorAt(moveEvent.clientX, moveEvent.clientY);
+      if (factor === null) return;
+      setDragTooltip({ kind: "resize", anchor: makeClientPoint(px(moveEvent.clientX), px(moveEvent.clientY)), rows: [{ label: "Scale", value: `×${formatNumber(factor)}` }] });
+      setTransformPreview([pivotWorld, makeWorldPoint(pt(cornerWorld.x), pt(pivotWorld.y)), cornerWorld, makeWorldPoint(pt(pivotWorld.x), pt(cornerWorld.y))]
+        .map((point) => makeWorldPoint(pt(pivotWorld.x + factor * (point.x - pivotWorld.x)), pt(pivotWorld.y + factor * (point.y - pivotWorld.y)))));
+    };
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      stopListening();
+      setDragTooltip(null);
+      setTransformPreview(null);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      upEvent.stopPropagation();
+      stopListening();
+      setDragTooltip(null);
+      setTransformPreview(null);
+      suppressNextBackgroundClickRef.current = true;
+      const factor = factorAt(upEvent.clientX, upEvent.clientY);
+      if (factor === null || Math.abs(factor - 1) < 1e-6) return;
+      const scaled = elementIds.find((id) => {
+        const resolved = resolvePropertyTarget(source, id, editParseOptions);
+        return resolved.kind === "found" && (resolved.target.options?.entries ?? []).some((entry) => entry.kind === "kv" && /(^|\/)scale around$/.test(entry.key.trim()));
+      });
+      if (scaled) {
+        setWarning(`${scaled} is already scaled around a point; remove that scale before dilating the selection.`);
+        return;
+      }
+      const lattice = latticeCoordinates(source, editParseOptions);
+      if (!lattice) {
+        setWarning("This picture has a singular coordinate frame.");
+        return;
+      }
+      const pivot = lattice.toLattice(pivotWorld);
+      const value = `{${formatNumber(factor, { fractionDigits: 4 })}:(${formatNumber(pivot.x, { fractionDigits: 4 })},${formatNumber(pivot.y, { fractionDigits: 4 })})}`;
+      const mergeKey = makeMergeKey("group-scale", elementIds.join(","), pointerId);
+      for (const elementId of elementIds) {
+        applyActionWithFeedback({ kind: "setProperty", elementId, level: "command", key: "scale around", value }, mergeKey);
+      }
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+  }, [applyActionWithFeedback, editParseOptions, latticeLock, selectedElementIds, snapSettingsPatch.latticeTransform, source, svgResult]);
+  const handleShearPointerDown = useCallback((event: ReactPointerEvent<SVGElement>, display: Extract<HandleDisplay, { kind: "shear" }>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const svg = interactionSvgRef.current;
+    const viewBox = svgResult?.viewBox;
+    if (!svg || !viewBox) return;
+    const lattice = latticeCoordinates(source, editParseOptions);
+    if (!lattice) {
+      setWarning("This picture has a singular coordinate frame.");
+      return;
+    }
+    const { toLattice } = lattice;
+    const edge = toLattice(display.edgeWorld);
+    const pivot = toLattice(display.pivotWorld);
+    const bounds = collectSourceWorldBounds(snapshot.scene?.elements ?? []).get(display.elementId);
+    const outline = bounds ? [[bounds.minX, bounds.minY], [bounds.maxX, bounds.minY], [bounds.maxX, bounds.maxY], [bounds.minX, bounds.maxY]]
+      .map(([x, y]) => toLattice(makeWorldPoint(pt(x), pt(y)))) : null;
+    const vertical = display.role === "right" || display.role === "left";
+    const span = vertical ? edge.x - pivot.x : edge.y - pivot.y;
+    if (Math.abs(span) <= 1e-9) return;
+    const latticeTransform = snapSettingsPatch.latticeTransform;
+    const shearAt = (clientX: number, clientY: number): number | null => {
+      const raw = clientToWorldPoint(makeClientPoint(px(clientX), px(clientY)), svg, viewBox);
+      if (!raw) return null;
+      const pointer = toLattice(latticeLock ? snapToUnitLattice(raw, latticeTransform) : raw);
+      return (vertical ? pointer.y - edge.y : pointer.x - edge.x) / span;
+    };
+    const pointerId = event.pointerId;
+    const stopListening = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.stopPropagation();
+      const k = shearAt(moveEvent.clientX, moveEvent.clientY);
+      if (k === null) return;
+      setDragTooltip({ kind: "resize", anchor: makeClientPoint(px(moveEvent.clientX), px(moveEvent.clientY)), rows: [{ label: "Shear", value: formatNumber(k, { fractionDigits: 4 }) }] });
+      if (outline) setTransformPreview(outline.map((point) => lattice.toWorld(vertical
+        ? { x: point.x, y: point.y + k * (point.x - pivot.x) }
+        : { x: point.x + k * (point.y - pivot.y), y: point.y })));
+    };
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      stopListening();
+      setDragTooltip(null);
+      setTransformPreview(null);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      upEvent.stopPropagation();
+      stopListening();
+      setDragTooltip(null);
+      setTransformPreview(null);
+      suppressNextBackgroundClickRef.current = true;
+      const k = shearAt(upEvent.clientX, upEvent.clientY);
+      if (k === null || Math.abs(k) < 1e-6) return;
+      const resolved = resolvePropertyTarget(source, display.elementId, editParseOptions);
+      if (resolved.kind === "found" && (resolved.target.options?.entries ?? []).some((entry) => entry.kind === "kv" && /(^|\/)cm$/.test(entry.key.trim()))) {
+        setWarning(`${display.elementId} already has a cm transform; remove it before shearing on the canvas.`);
+        return;
+      }
+      const n = (value: number) => formatNumber(value, { fractionDigits: 4 });
+      const value = vertical ? `{1,${n(k)},0,1,(0,${n(-k * pivot.x)})}` : `{1,0,${n(k)},1,(${n(-k * pivot.y)},0)}`;
+      applyActionWithFeedback({ kind: "setProperty", elementId: display.elementId, level: "command", key: "cm", value }, makeMergeKey("shear", display.elementId, pointerId));
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+  }, [applyActionWithFeedback, editParseOptions, latticeLock, snapSettingsPatch.latticeTransform, snapshot.scene, source, svgResult]);
+  const handleGroupRotatePointerDown = useCallback((event: ReactPointerEvent<SVGElement>, centerWorld: WorldPoint) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const svg = interactionSvgRef.current;
+    const viewBox = svgResult?.viewBox;
+    if (!svg || !viewBox) return;
+    const elementIds = [...selectedElementIds];
+    const pointerWorld = (clientX: number, clientY: number) => clientToWorldPoint(makeClientPoint(px(clientX), px(clientY)), svg, viewBox);
+    const startWorld = pointerWorld(event.clientX, event.clientY);
+    if (!startWorld) return;
+    const startPointerAngleDeg = angleDeg(centerWorld, startWorld);
+    const boundsBySource = collectSourceWorldBounds(snapshot.scene?.elements ?? []);
+    const selected = elementIds.flatMap((id) => { const bounds = boundsBySource.get(id); return bounds ? [bounds] : []; });
+    const frameCorners = selected.length === 0 ? [] : (() => {
+      const minX = Math.min(...selected.map((bounds) => bounds.minX)), maxX = Math.max(...selected.map((bounds) => bounds.maxX));
+      const minY = Math.min(...selected.map((bounds) => bounds.minY)), maxY = Math.max(...selected.map((bounds) => bounds.maxY));
+      return [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]];
+    })();
+    const degreesAt = (moveEvent: PointerEvent): number | null => {
+      const world = pointerWorld(moveEvent.clientX, moveEvent.clientY);
+      if (!world) return null;
+      return resolveDraggedRotateDeg({
+        baseRotateDeg: 0,
+        startPointerAngleDeg,
+        currentPointerAngleDeg: angleDeg(centerWorld, world),
+        shiftKey: moveEvent.shiftKey,
+        ctrlOrMetaKey: moveEvent.ctrlKey || moveEvent.metaKey
+      });
+    };
+    const pointerId = event.pointerId;
+    const stopListening = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      moveEvent.stopPropagation();
+      const degrees = degreesAt(moveEvent);
+      if (degrees === null) return;
+      setDragTooltip({ kind: "resize", anchor: makeClientPoint(px(moveEvent.clientX), px(moveEvent.clientY)), rows: [{ label: "Rotate", value: `${formatNumber(degrees)}°` }] });
+      const radians = degrees * Math.PI / 180;
+      setTransformPreview(frameCorners.map(([x, y]) => makeWorldPoint(
+        pt(centerWorld.x + (x - centerWorld.x) * Math.cos(radians) - (y - centerWorld.y) * Math.sin(radians)),
+        pt(centerWorld.y + (x - centerWorld.x) * Math.sin(radians) + (y - centerWorld.y) * Math.cos(radians)))));
+    };
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      stopListening();
+      setDragTooltip(null);
+      setTransformPreview(null);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      upEvent.stopPropagation();
+      stopListening();
+      setDragTooltip(null);
+      setTransformPreview(null);
+      suppressNextBackgroundClickRef.current = true;
+      const degrees = degreesAt(upEvent);
+      if (degrees === null || Math.abs(degrees) < 1e-6) return;
+      const rotated = elementIds.find((id) => {
+        const resolved = resolvePropertyTarget(source, id, editParseOptions);
+        return resolved.kind === "found" && (resolved.target.options?.entries ?? []).some((entry) => entry.kind === "kv" && /(^|\/)rotate around$/.test(entry.key.trim()));
+      });
+      if (rotated) {
+        setWarning(`${rotated} is already rotated around a point; remove that rotation before turning the selection.`);
+        return;
+      }
+      const lattice = latticeCoordinates(source, editParseOptions);
+      if (!lattice) {
+        setWarning("This picture has a singular coordinate frame.");
+        return;
+      }
+      const center = lattice.toLattice(centerWorld);
+      const value = `{${formatNumber(degrees, { fractionDigits: 4 })}:(${formatNumber(center.x, { fractionDigits: 4 })},${formatNumber(center.y, { fractionDigits: 4 })})}`;
+      const mergeKey = makeMergeKey("group-rotate", elementIds.join(","), pointerId);
+      for (const elementId of elementIds) {
+        applyActionWithFeedback({ kind: "setProperty", elementId, level: "command", key: "rotate around", value }, mergeKey);
+      }
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+  }, [applyActionWithFeedback, editParseOptions, selectedElementIds, snapshot.scene, source, svgResult]);
   applyActionWithFeedbackRef.current = applyActionWithFeedback;
 
   const queueSelectionForAddedElement = useCallback(
-    (preferredWorld: WorldPoint, preferredSourceId?: string) => {
+    (preferredWorld: WorldPoint, preferredSourceId?: string, editText = false) => {
       const beforeIds = new Set<string>();
       for (const element of snapshot.scene?.elements ?? []) {
         beforeIds.add(element.sourceRef.sourceId);
       }
-      pendingAddedSelectionRef.current = { beforeIds, preferredWorld, preferredSourceId };
+      pendingAddedSelectionRef.current = { beforeIds, preferredWorld, preferredSourceId, editText };
     },
     [snapshot.scene]
   );
+
+  const untypedTextRef = useRef<{
+    sourceBefore: string;
+    placedSource: string;
+    lastStep: ReturnType<typeof useEditorStore.getState>["lastStep"];
+    sourceId: string | null;
+    inEdit: boolean;
+  } | null>(null);
+
+  const placeTextInEdit = useCallback(
+    (action: EditAction, at: WorldPoint): ApplyActionFeedback => {
+      const before = useEditorStore.getState();
+      queueSelectionForAddedElement(at, undefined, true);
+      const feedback = applyActionWithFeedback(action, undefined, undefined, false);
+      if (feedback.newSource !== undefined) {
+        untypedTextRef.current = { sourceBefore: before.source, placedSource: feedback.newSource, lastStep: before.lastStep, sourceId: null, inEdit: false };
+      }
+      return feedback;
+    },
+    [applyActionWithFeedback, queueSelectionForAddedElement]
+  );
+
+  const discardUntypedText = useCallback((): boolean => {
+    const untyped = untypedTextRef.current;
+    if (!untyped) return false;
+    untypedTextRef.current = null;
+    const current = useEditorStore.getState();
+    if (current.source !== untyped.placedSource || current.lastStep !== untyped.lastStep) return false;
+    pendingAddedSelectionRef.current = null;
+    setPendingTextEditTargetId(null);
+    dispatchCanvasTextEditAction({ type: "session_close" });
+    if (untyped.sourceId !== null && current.selectedElementIds.has(untyped.sourceId)) dispatch({ type: "CLEAR_SELECTION" });
+    dispatch({ type: "SET_SOURCE_TRANSIENT", source: untyped.sourceBefore });
+    return true;
+  }, [dispatch, dispatchCanvasTextEditAction]);
+
+  useEffect(() => {
+    const untyped = untypedTextRef.current;
+    if (!untyped) return;
+    if (textEditingSession !== null && textEditingSession.sourceId === untyped.sourceId) {
+      untyped.inEdit = true;
+      return;
+    }
+    if (untyped.inEdit) discardUntypedText();
+  }, [discardUntypedText, textEditingSession]);
+
+  useEffect(() => {
+    if (toolMode !== "addNode") discardUntypedText();
+  }, [discardUntypedText, toolMode]);
+
+  const removeEmptiedText = useCallback((): boolean => {
+    const emptied = emptiedTextRef.current;
+    if (!emptied) return false;
+    const current = useEditorStore.getState();
+    if (current.lastStep !== emptied.step || current.source !== emptied.step.sourceAfter) {
+      emptiedTextRef.current = null;
+      return false;
+    }
+    if (snapshot.source !== current.source) return true;
+    emptiedTextRef.current = null;
+    const named = snapshot.semanticResult?.nodeAnchorTargets.some((target) => target.nodeSourceId === emptied.sourceId);
+    const drawn = snapshot.scene?.elements.some(
+      (part) => part.sourceRef.sourceId === emptied.sourceId && part.kind !== "Text"
+    );
+    if (named || drawn) return false;
+    return applyActionWithFeedback({ kind: "deleteElement", elementId: emptied.sourceId }, emptied.step.mergeKey).sourceChanged;
+  }, [applyActionWithFeedback, snapshot.scene, snapshot.semanticResult, snapshot.source]);
+
+  useEffect(() => {
+    removeEmptiedText();
+  }, [removeEmptiedText, textEditingSession]);
 
   const commitPathToolSegment = useCallback((segment: PathToolGestureSegment) => {
     setPathDraft((previousDraft) => {
@@ -2000,6 +2560,19 @@ export const CanvasPanel = memo(function CanvasPanel({
   }, []);
 
   const undoTransientCanvasStep = useCallback(() => {
+    const construction = canvasSession.getSnapshot().context.construction;
+    if (construction?.kind === "taps") {
+      const points = construction.draft.points.slice(0, -1);
+      setTapDraft(points.length > 0 ? { ...construction.draft, points } : null);
+      setSnapLines([]);
+      return true;
+    }
+    if (construction?.kind === "arc") {
+      const { center, start, sweep } = construction.draft;
+      setArcDraft(sweep !== undefined ? { center, start } : start !== undefined ? { center } : null);
+      setSnapLines([]);
+      return true;
+    }
     const draft = pathDraftRef.current;
     if (draft) {
       const nextDraft = draft.segments.length > 0 ? undoLastPathToolSegment(draft) : null;
@@ -2055,69 +2628,250 @@ export const CanvasPanel = memo(function CanvasPanel({
     toolDraft
   ]);
 
-  const appendFreehandSamplePoint = useCallback((point: WorldPoint): WorldPoint[] | null => {
-    let nextPoints: WorldPoint[] | null = null;
-    setFreehandDraft((previousDraft) => {
-      if (!previousDraft) {
-        return previousDraft;
-      }
-      const nextDraft = appendFreehandToolPoint(previousDraft, point);
-      nextPoints = nextDraft.points;
-      return nextDraft;
-    });
-    return nextPoints;
+  const pointMoveHoldMs = useSettingsStore((state) => state.settings.canvas.pointMoveHoldMs);
+  const pointTargetAt = useCallback((world: WorldPoint) => resolvePointTarget({ world, scale: canvasTransform.scale,
+    handles: snapshot.editHandles, draggableHandleIds: dragCapability.draggableHandleIds, lockedSourceIds: lockedElementIds }),
+  [canvasTransform.scale, dragCapability.draggableHandleIds, lockedElementIds, snapshot.editHandles]);
+  const heldFingersRef = useRef(new Set<number>());
+  useEffect(() => {
+    const press = (event: PointerEvent) => { if (isFingerContact(event)) heldFingersRef.current.add(event.pointerId); };
+    const release = (event: PointerEvent) => { heldFingersRef.current.delete(event.pointerId); };
+    window.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    return () => {
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+    };
   }, []);
+  const fingerHeld = useCallback(() => heldFingersRef.current.size > 0, []);
+  const [pointHold, setPointHold] = useState<{ pointerId: number; world: WorldPoint; target: WorldPoint | null } | null>(null);
+
+  const appendFreehandSamplePoint = useCallback((point: WorldPoint, sensor?: FreehandPointerSample): WorldPoint[] | null => {
+    const current = freehandDraftRef.current;
+    if (!current) return null;
+    const next = appendFreehandToolPoint(current, point, sensor);
+    freehandDraftRef.current = next;
+    setFreehandDraft(next);
+    return next.points;
+  }, [setFreehandDraft]);
 
   const finalizeFreehandDraft = useCallback((overridePoints?: WorldPoint[]) => {
     const baseDraft = freehandDraftRef.current;
-    const draft =
+    const unattached =
       baseDraft && overridePoints
         ? {
             ...baseDraft,
             points: overridePoints.map((point) => ({ ...point }))
           }
         : baseDraft;
+    const endTargets: { end: "start" | "end"; handle: EditHandle }[] = [];
+    const draft = unattached?.samples && unattached.samples.length >= 2 ? (() => {
+      const samples = [...unattached.samples], points = [...unattached.points];
+      for (const [end, sampleIndex, pointIndex] of [["start", 0, 0], ["end", samples.length - 1, points.length - 1]] as const) {
+        const target = pointTargetAt(makeWorldPoint(pt(samples[sampleIndex].x), pt(samples[sampleIndex].y)));
+        if (!target) continue;
+        samples[sampleIndex] = { ...samples[sampleIndex], x: target.handle.world.x, y: target.handle.world.y };
+        points[pointIndex] = target.handle.world;
+        endTargets.push({ end, handle: target.handle });
+      }
+      return { ...unattached, samples, points };
+    })() : unattached;
     setNodeAnchorOverlay(null);
     setSnapLines([]);
     if (dragRef.current?.kind === "tool-freehand") {
       setDragState(null);
     }
 
-    if (!draft) {
+    if (!draft?.samples || draft.samples.length < 2) {
       setFreehandDraft(null);
       setToolCursorWorld(null);
-      dispatch({ type: "SET_TOOL_MODE", mode: "select" });
       return;
     }
 
-    const snippet = generateFreehandToolSource(draft, canvasTransform.scale, freehandSmoothingPx, {
-      strokeColor: creationStrokeColor
+    const current = useEditorStore.getState();
+    const keptInsertion = strokeInsertionRef.current;
+    const kept = keptInsertion !== null && endTargets.length === 0 && keptInsertion.documentId === current.activeDocumentId &&
+      keptInsertion.activeFigureId === current.activeFigureId && keptInsertion.source === current.source ? keptInsertion : null;
+    strokeInsertionRef.current = null;
+    const parsed = kept ? null : parseTikzForEdit(current.source, editParseOptions);
+    const figure = parsed ? parsed.figures.find((item) => item.id === parsed.activeFigureId) : null;
+    if (parsed && ((!figure && current.source.trim().length > 0) || (parsed.figures.length > 1 && !current.activeFigureId))) {
+      setWarning("Select a TikZ picture before drawing a freehand stroke.");
+      setFreehandDraft(null); setToolCursorWorld(null); return;
+    }
+    const inverse = kept ? kept.inverse : inverseMatrix(resolveFigureCoordinateFrame(current.source, editParseOptions));
+    if (!inverse) {
+      setWarning("This picture has a singular coordinate frame.");
+      setFreehandDraft(null); setToolCursorWorld(null); return;
+    }
+    const inFigure = kept !== null || figure != null;
+    let namedSource = current.source;
+    let namedFrom = Number.POSITIVE_INFINITY;
+    const ends: { start?: string; end?: string } = {};
+    for (const target of [...endTargets].sort((a, b) => b.handle.sourceRef.sourceSpan.from - a.handle.sourceRef.sourceSpan.from)) {
+      const named = ensurePointHasName(namedSource, target.handle, editParseOptions);
+      if (!named) continue;
+      namedSource = named.source;
+      ends[target.end] = named.reference;
+      if (named.insertedAt !== null) namedFrom = Math.min(namedFrom, named.insertedAt);
+    }
+    const { toolbar, canvas } = useSettingsStore.getState().settings;
+    const { penWidth, penStyle, penOpacity, penSmoothing, keepOriginalStroke } = toolbar;
+    const simplification = canvas.freehandSimplificationUnits;
+    const original = originalStrokeSchema.parse({ key: crypto.randomUUID(), color: creationStrokeColor, samples: draft.samples,
+      ...(penOpacity === 1 ? {} : { opacity: penOpacity }),
+      ...(penWidth === DEFAULT_PEN_WIDTH_PT ? {} : { lineWidth: penWidth }),
+      ...(penStyle === "solid" ? {} : { lineStyle: penStyle }),
+      ...(penSmoothing === 0 ? {} : { smoothing: penSmoothing }),
+      ...(ends.start !== undefined || ends.end !== undefined ? { ends } : {}) });
+    const sourceSamples = original.samples.map((sample) => {
+      const point = applyMatrix(inverse, makeWorldPoint(pt(sample.x), pt(sample.y)));
+      return { ...sample, x: point.x, y: point.y };
     });
-    if (snippet) {
-      const firstPoint = draft.points[0];
-      const lastPoint = draft.points[draft.points.length - 1];
-      queueSelectionForAddedElement(
-        makeWorldPoint(
-          pt((firstPoint.x + lastPoint.x) / 2),
-          pt((firstPoint.y + lastPoint.y) / 2)
-        )
-      );
-      const ok = applyActionWithFeedback({
-        kind: "pasteStatements",
-        snippets: [snippet],
-        delta: makeWorldPoint(pt(0), pt(0))
-      });
-      if (!ok.sourceChanged) {
-        pendingAddedSelectionRef.current = null;
-      }
-    } else {
+    const drawnSamples = simplification === 0 ? sourceSamples : simplifyFreehandPoints(sourceSamples, simplification * PT_PER_CM);
+    const rawSource = originalDrawingSource({ ...original, samples: drawnSamples });
+    const recordStart = (text: string, end: number) => {
+      const lineStart = text.lastIndexOf("\n", end - 1) + 1;
+      return /^[ \t]*$/.test(text.slice(lineStart, end)) ? lineStart : end;
+    };
+    const insertionOffsetBefore = kept ? kept.insertionOffset : figure ? recordStart(current.source, figure.endSpan.from) : current.source.length;
+    const namedFigure = kept || !parsed || namedSource === current.source ? figure
+      : parseTikzForEdit(namedSource, editParseOptions).figures.find((item) => item.id === parsed.activeFigureId);
+    const insertionOffset = kept ? kept.insertionOffset : namedFigure ? recordStart(namedSource, namedFigure.endSpan.from) : namedSource.length;
+    const lineBreak = insertionOffset > 0 && namedSource[insertionOffset - 1] !== "\n" ? "\n" : "";
+    const header = lineBreak + (inFigure ? "" : "\\begin{tikzpicture}\n");
+    const keptDrawing = keepOriginalStroke ? strokeEnvelope(original, rawSource) : `\\begin{scope}\n${rawSource}\n\\end{scope}\n`;
+    const insertion = header + keptDrawing + (inFigure ? "" : "\\end{tikzpicture}");
+    const after = namedSource.slice(0, insertionOffset) + insertion + namedSource.slice(insertionOffset);
+    const firstPoint = draft.points[0], lastPoint = draft.points[draft.points.length - 1];
+    queueSelectionForAddedElement(makeWorldPoint(pt((firstPoint.x + lastPoint.x) / 2), pt((firstPoint.y + lastPoint.y) / 2)));
+    const replaceFrom = Math.min(namedFrom, insertionOffsetBefore);
+    dispatch({ type: "REPLACE_FREEHAND_RESULT", from: replaceFrom, before: current.source.slice(replaceFrom, insertionOffsetBefore),
+      after: namedSource.slice(replaceFrom, insertionOffset) + insertion,
+      expectedSourceRevision: current.sourceRevision, historyLabel: "Draw freehand stroke" });
+    const rawState = useEditorStore.getState();
+    if (rawState.source !== after) {
       pendingAddedSelectionRef.current = null;
+      setWarning("The document changed before the stroke could be inserted.");
+    } else {
+      setSettlingInk((marks) => [...marks, draft]);
+    }
+    if (rawState.source === after && (kept || namedFigure)) {
+      const figureEnd = (kept ? kept.figureEnd : namedFigure!.endSpan.from) + insertion.length;
+      strokeInsertionRef.current = { source: after, documentId: rawState.activeDocumentId, activeFigureId: rawState.activeFigureId,
+        insertionOffset: recordStart(after, figureEnd), figureEnd, inverse };
     }
 
     setFreehandDraft(null);
     setToolCursorWorld(null);
-    dispatch({ type: "SET_TOOL_MODE", mode: "select" });
-  }, [applyActionWithFeedback, canvasTransform.scale, creationStrokeColor, dispatch, freehandSmoothingPx, queueSelectionForAddedElement, setDragState]);
+  }, [creationStrokeColor, dispatch, editParseOptions, pointTargetAt, queueSelectionForAddedElement, setDragState, setFreehandDraft]);
+
+  const dismissFreehandOffer = useCallback(() => { canvasSession.send({ type: "refinement.close" }); }, []);
+
+  const showFreehandPreview = useCallback((offer: FreehandResultOffer, interpretation: FreehandInterpretation, toleranceUnits: number, smoothing: number) => {
+    const nextSource = offer.baseSource.slice(0, offer.from) + interpretation.source + offer.baseSource.slice(offer.from + offer.baselineDrawing.length);
+    dispatch({ type: "SET_SOURCE_TRANSIENT", source: nextSource });
+    setFreehandResultOffer({ ...offer, interpretation, toleranceUnits, smoothing, sourceRevision: useEditorStore.getState().sourceRevision });
+  }, [dispatch]);
+  const updateFreehandPreview = useCallback((toleranceUnits: number, smoothing: number) => {
+    const offer = freehandResultOffer;
+    if (!offer || !offerIsCurrent(offer)) return;
+    const interpretation = refitRefinement(offer, toleranceUnits, smoothing);
+    if (interpretation) showFreehandPreview(offer, interpretation, toleranceUnits, smoothing);
+  }, [freehandResultOffer, showFreehandPreview]);
+  const simplerRefinement = useMemo(() => freehandResultOffer
+    ? simplerRefit(freehandResultOffer, freehandResultOffer.toleranceUnits * 2, fittedSegments(freehandResultOffer.interpretation.source))
+    : null, [freehandResultOffer]);
+  const simplifyRefinementAgain = useCallback(() => {
+    const offer = freehandResultOffer;
+    if (!offer || !offerIsCurrent(offer) || !simplerRefinement) return;
+    showFreehandPreview(offer, simplerRefinement.interpretation, simplerRefinement.toleranceUnits, offer.smoothing);
+  }, [freehandResultOffer, simplerRefinement, showFreehandPreview]);
+
+  const applyFreehandSuggestion = useCallback(() => {
+    const offer = freehandResultOffer;
+    if (!offer || !offerIsCurrent(offer)) return;
+    const { from, baselineDrawing: before, interpretation: { source: after } } = offer;
+    dispatch({ type: "SET_SOURCE_TRANSIENT", source: offer.baseSource });
+    dispatch({ type: "REPLACE_FREEHAND_RESULT", from, before, after,
+      expectedSourceRevision: useEditorStore.getState().sourceRevision });
+    const expected = offer.baseSource.slice(0, from) + after + offer.baseSource.slice(from + before.length);
+    if (useEditorStore.getState().source !== expected) setWarning("The refit could not be applied.");
+    setFreehandResultOffer(null);
+  }, [dispatch, freehandResultOffer]);
+
+  useEffect(() => {
+    if (!freehandResultOffer) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" && !matchesCommand(APP_MENU_COMMAND_IDS.UNDO, event, useSettingsStore.getState().settings.keybindings)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const undoCommitted = event.key !== "Escape" && useEditorStore.getState().source === freehandResultOffer.baseSource;
+      dismissFreehandOffer();
+      if (undoCommitted) requestUndo();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => { window.removeEventListener("keydown", onKey, true); };
+  }, [dismissFreehandOffer, dispatch, freehandResultOffer]);
+
+  const simplifySelectedPath = useCallback(() => {
+    if (!simplifiableCurve) return;
+    const inverse = inverseMatrix(resolveFigureCoordinateFrame(source, editParseOptions));
+    if (!inverse) { setWarning("This picture has a singular coordinate frame."); return; }
+    const { original, from } = simplifiableCurve;
+    const prefix = /^\s*\\draw(?:\[[^\]]*\])?/.exec(original)?.[0];
+    if (!prefix) { setWarning("Simplify could not read this curve's draw command."); return; }
+    const ink = selectedOriginal?.stroke ?? null;
+    const rawWorldPoints = ink ? ink.samples.map((sample) => makeWorldPoint(pt(sample.x), pt(sample.y))) : simplifiableCurve.drawn;
+    const current = useEditorStore.getState();
+    const offer: FreehandResultOffer = {
+      draft: { points: rawWorldPoints.map((point) => applyMatrix(inverse, point)), minSampleDistanceWorld: 0 },
+      interpretation: { source: original, rawSource: original, kind: "curve" },
+      curve: { prefix, autoSmooth: autoSmoothNodes, ends: authoredCurveEnds(original),
+        runs: ink ? [{ end: rawWorldPoints.length - 1, straight: false }] : simplifiableCurve.runs },
+      rawSource: original, originalStroke: ink, baselineDrawing: original, rawWorldPoints,
+      strokeId: simplifiableCurve.path.sourceRef.sourceId, documentId: current.activeDocumentId, baseSource: current.source,
+      smoothing: 0, from, toleranceUnits: simplificationUnits, zoom: canvasTransform.scale, strokeColor: creationStrokeColor,
+      sourceRevision: current.sourceRevision
+    };
+    const simpler = simplerRefit(offer, simplificationUnits, simplifiableCurve.segments);
+    if (!simpler) { setWarning("This curve is already as simple as Simplify can make it."); return; }
+    setWarning(null);
+    showFreehandPreview(offer, simpler.interpretation, simpler.toleranceUnits, 0);
+  }, [autoSmoothNodes, canvasTransform.scale, creationStrokeColor, editParseOptions, selectedOriginal, simplificationUnits, simplifiableCurve, showFreehandPreview, source]);
+
+  const pendingOriginalSelectionRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = pendingOriginalSelectionRef.current;
+    if (key === null || snapshot.source !== source) return;
+    pendingOriginalSelectionRef.current = null;
+    const entry = originalStrokes(source).find((candidate) => candidate.stroke.key === key);
+    if (!entry) return;
+    const first = (items: readonly Statement[]): Statement | null => {
+      for (const statement of items) {
+        if (statement.span.from >= entry.drawingFrom && statement.span.to <= entry.drawingTo) return statement;
+        if (statement.kind === "Scope") { const inner = first(statement.body); if (inner) return inner; }
+      }
+      return null;
+    };
+    const statement = first(snapshot.parseResult?.figure.body ?? []);
+    if (statement) dispatch({ type: "SELECT", id: statement.id, additive: false });
+  }, [dispatch, snapshot.parseResult, snapshot.source, source]);
+
+  const restoreOriginalStroke = (key: string) => {
+    const current = useEditorStore.getState();
+    const entry = originalStrokes(current.source).find((candidate) => candidate.stroke.key === key);
+    if (!entry) return;
+    const inverse = inverseMatrix(resolveFigureCoordinateFrame(current.source, editParseOptions));
+    if (!inverse) { setWarning("This picture has a singular coordinate frame."); return; }
+    const next = originalInkDrawing(entry.stroke, inverse);
+    pendingOriginalSelectionRef.current = entry.stroke.key;
+    dispatch({ type: "REPLACE_FREEHAND_RESULT", from: entry.drawingFrom,
+      before: current.source.slice(entry.drawingFrom, entry.drawingTo), after: next,
+      expectedSourceRevision: current.sourceRevision });
+  };
 
   const finalizePathDraft = useCallback(
     (closed: boolean) => {
@@ -2132,7 +2886,6 @@ export const CanvasPanel = memo(function CanvasPanel({
       if (!draft || !pathToolHasDrawableSegments(draft)) {
         setPathDraft(null);
         setToolCursorWorld(null);
-        dispatch({ type: "SET_TOOL_MODE", mode: "select" });
         return;
       }
 
@@ -2141,7 +2894,6 @@ export const CanvasPanel = memo(function CanvasPanel({
         if (!segSource) {
           setPathDraft(null);
           setToolCursorWorld(null);
-          dispatch({ type: "SET_TOOL_MODE", mode: "select" });
           return;
         }
         const ok = applyActionWithFeedback({
@@ -2158,7 +2910,6 @@ export const CanvasPanel = memo(function CanvasPanel({
         if (!snippet) {
           setPathDraft(null);
           setToolCursorWorld(null);
-          dispatch({ type: "SET_TOOL_MODE", mode: "select" });
           return;
         }
         const ok = applyActionWithFeedback({
@@ -2173,10 +2924,36 @@ export const CanvasPanel = memo(function CanvasPanel({
 
       setPathDraft(null);
       setToolCursorWorld(null);
-      dispatch({ type: "SET_TOOL_MODE", mode: "select" });
     },
-    [applyActionWithFeedback, creationStrokeColor, dispatch, setDragState]
+    [applyActionWithFeedback, creationStrokeColor, setDragState]
   );
+
+  const constructionInProgress = construction !== null || pathDraft !== null || pendingBezier != null;
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("tikz-embed-construction", { detail: { active: constructionInProgress } }));
+  }, [constructionInProgress]);
+  useEffect(() => {
+    const undo = () => { undoTransientCanvasStep(); };
+    window.addEventListener("tikz-embed-undo-construction", undo);
+    return () => { window.removeEventListener("tikz-embed-undo-construction", undo); };
+  }, [undoTransientCanvasStep]);
+
+  useEffect(() => {
+    const cancelled = canvasSession.on("construction.cancelled", () => {
+      setPathSegmentDraft(null);
+      setBezierBendDraft(null);
+      setToolDraft(null);
+      setNodeAnchorOverlay(null);
+      setToolCursorWorld(null);
+      setSnapLines([]);
+      if (dragRef.current?.kind.startsWith("tool-")) setDragState(null);
+    });
+    const finished = canvasSession.on("construction.finished", () => { finalizePathDraft(false); });
+    return () => {
+      cancelled.unsubscribe();
+      finished.unsubscribe();
+    };
+  }, [finalizePathDraft, setDragState]);
 
   
 
@@ -2569,7 +3346,6 @@ export const CanvasPanel = memo(function CanvasPanel({
         try {
           pointerCaptureTarget.setPointerCapture(pointerId);
         } catch {
-          // Ignore pointer capture failures; the window listeners still complete the drag.
         }
       });
     },
@@ -2719,7 +3495,7 @@ export const CanvasPanel = memo(function CanvasPanel({
 
   useEffect(() => {
     const textarea = textEditTextareaRef.current;
-    if (!textEditingSession || !textarea) {
+    if (!textEditingSession || !textarea || textEditPopupHeight == null) {
       return;
     }
     if (document.activeElement !== textarea) {
@@ -2729,16 +3505,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     const end = clamp(textEditingSession.selectionEnd, 0, textEditingSession.text.length);
     if (textarea.selectionStart !== start || textarea.selectionEnd !== end) {
       textarea.setSelectionRange(start, end);
-    }
-  }, [textEditingSession]);
-
-  useEffect(() => {
-    const textarea = textEditTextareaRef.current;
-    if (!textEditingSession?.isForeachTemplateEdit || !textarea || textEditPopupHeight == null) {
-      return;
-    }
-    if (document.activeElement !== textarea) {
-      textarea.focus({ preventScroll: true });
     }
   }, [textEditingSession, textEditPopupHeight]);
 
@@ -2990,8 +3756,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     [handleNodePositionTargetPick, suppressNextBackgroundClickRef]
   );
 
-  // Tauri/macOS can drop the first pointerdown after a native context menu closes.
-  // Keep click as a fallback, but suppress it when pointerdown already handled the pick.
   const handleNodeAnchorClick = useCallback(
     (event: ReactMouseEvent<SVGCircleElement>, targetId: string) => {
       if (suppressNodeAnchorClickRef.current) {
@@ -3010,7 +3774,9 @@ export const CanvasPanel = memo(function CanvasPanel({
     [handleNodePositionTargetPick, suppressNextBackgroundClickRef]
   );
 
-  const { onElementPointerDown, onElementDoubleClick } = useCanvasElementInteractions({
+  const { onElementPointerDown, onElementDoubleClick, insertPathPointAt } = useCanvasElementInteractions({
+    onOpenEquationEditor: handleOpenEditEquationCommand,
+    onSelectedElementPress: handleSelectedElementPress,
     svgResult,
     toolMode,
     selectedElementIds,
@@ -3049,12 +3815,14 @@ export const CanvasPanel = memo(function CanvasPanel({
         setWarning(`${resolution.result.reason} (${skippedCount} handle${skippedCount === 1 ? "" : "s"} skipped)`);
       }
 
+      const preview = bucketPreviewSessionRef.current;
+      bucketPreviewSessionRef.current = null;
+      if (preview) dispatch({ type: "SET_SOURCE_TRANSIENT", documentId: preview.documentId, source: preview.baseSource, changedSourceIds: [preview.sourceId] });
       dispatch({
         type: "APPLY_EDIT_ACTION",
         action: resolution.action,
         precomputedResult: resolution.result
       });
-      bucketPreviewSessionRef.current = null;
     },
     setSnapLines,
     logSnapDebug,
@@ -3064,9 +3832,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     viewportWorldBounds,
     setDragState,
     resolveEditableTextTarget,
-    densePathSourceIds,
-    expandedDensePathSourceId,
-    setExpandedDensePathSourceId,
     scopeOverlay,
     focusedScopeId,
     applyActionWithFeedback,
@@ -3077,6 +3842,7 @@ export const CanvasPanel = memo(function CanvasPanel({
 
   const {
     onHandlePointerDown,
+    startHandleDrag,
     onResizeHandlePointerDown,
     onRotateHandlePointerDown
   } = useCanvasHandleInteractions({
@@ -3147,7 +3913,9 @@ export const CanvasPanel = memo(function CanvasPanel({
         startWorld: world,
         currentWorld: world,
         additive: additiveSelection,
-        baseSelectedIds: additiveSelection ? [...selectedElementIds] : []
+        baseSelectedIds: additiveSelection ? [...selectedElementIds] : [],
+        shape: toolMode === "lasso" || platform.id === "zettlr-embed" ? useSettingsStore.getState().settings.toolbar.lassoShape : "rectangle",
+        points: [world]
       };
       setDragState(nextMarquee);
       setMarqueeDraft(nextMarquee);
@@ -3165,13 +3933,15 @@ export const CanvasPanel = memo(function CanvasPanel({
       dispatch,
       focusedScopeId,
       logSnapDebug,
+      platform.id,
       resolveWorldFromViewportClient,
       selectedElementIds,
       svgResult,
       setDragState,
       scopeOverlay,
       snapshot.source,
-      source
+      source,
+      toolMode
     ]
   );
 
@@ -3191,6 +3961,61 @@ export const CanvasPanel = memo(function CanvasPanel({
     viewportRef,
     dispatch
   });
+
+  const openContextMenuRef = useRef(openCanvasContextMenuAt);
+  openContextMenuRef.current = openCanvasContextMenuAt;
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    let pending: { pointerId: number; x: number; y: number; sourceId: string | null; timer: ReturnType<typeof setTimeout> } | null = null;
+    const cancel = () => { if (pending) clearTimeout(pending.timer); pending = null; };
+    const swallowClick = (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); };
+    let liftingFinger: number | null = null;
+    const lift = (event: PointerEvent) => {
+      if (event.pointerId !== liftingFinger) return;
+      liftingFinger = null;
+      window.addEventListener("click", swallowClick, { capture: true, once: true });
+      window.setTimeout(() => { window.removeEventListener("click", swallowClick, true); }, 400);
+    };
+    const down = (event: PointerEvent) => {
+      const alreadyPressed = pending !== null;
+      cancel();
+      if (alreadyPressed || event.pointerType !== "touch" || toolMode !== "select") return;
+      const element = event.target instanceof Element ? event.target.closest("[data-source-id], [data-hit-region-target-id]") : null;
+      const sourceId = element?.getAttribute("data-source-id") ?? element?.getAttribute("data-hit-region-target-id") ?? null;
+      const x = event.clientX, y = event.clientY;
+      pending = { pointerId: event.pointerId, x, y, sourceId, timer: setTimeout(() => {
+        const press = pending;
+        pending = null;
+        const scene = useEditorStore.getState().snapshot.scene;
+        if (!press || (press.sourceId !== null && !scene?.elements.some((item) => item.sourceRef.sourceId === press.sourceId))) return;
+        setDragState(null);
+        setMarqueeDraft(null);
+        suppressNextBackgroundClickRef.current = true;
+        liftingFinger = press.pointerId;
+        if (canvasSession.getSnapshot().context.curve.points.size > 0) return;
+        openContextMenuRef.current(makeClientPoint(px(press.x), px(press.y)), press.sourceId,
+          press.sourceId ? useEditorStore.getState().activeHandleId : null);
+      }, 550) };
+    };
+    const move = (event: PointerEvent) => {
+      if (pending?.pointerId === event.pointerId && Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) cancel();
+    };
+    viewport.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", lift, true);
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", cancel, true);
+    window.addEventListener("pointercancel", cancel, true);
+    return () => {
+      cancel();
+      viewport.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", lift, true);
+      window.removeEventListener("click", swallowClick, true);
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", cancel, true);
+      window.removeEventListener("pointercancel", cancel, true);
+    };
+  }, [setDragState, toolMode]);
 
   const { onElementContextMenu, onCanvasContextMenu } = useCanvasSelectionInteractions({
     openCanvasContextMenuAt,
@@ -3218,14 +4043,24 @@ export const CanvasPanel = memo(function CanvasPanel({
     viewportRef,
     toolMode,
     closeTextEditingSession,
+    placeTextInEdit,
+    discardUntypedText,
+    removeEmptiedText,
+    textInEdit: textEditingSession !== null || pendingTextEditTargetId !== null,
     startMarqueeSelection,
     pendingTouchViewportRef,
+    selectionLocked: heldSelection !== null,
     suppressNextBackgroundClickRef,
     svgResult,
     setDragState,
     canvasTransform,
     interactionSvgRef,
     pendingBezier,
+    arcDraft,
+    setArcDraft,
+    tapDraft,
+    setTapDraft,
+    creationFillColor,
     snapshot,
     source,
     setWarning,
@@ -3248,6 +4083,10 @@ export const CanvasPanel = memo(function CanvasPanel({
     setFreehandDraft,
     setMagnifierState,
     setDragCursorLock,
+    pointTargetAt,
+    fingerHeld,
+    beginPointMove: startHandleDrag,
+    armPointHold: (hold) => { setPointHold(hold); },
     pathDraftRef,
     finalizePathDraft,
     queueSelectionForAddedElement,
@@ -3267,17 +4106,349 @@ export const CanvasPanel = memo(function CanvasPanel({
     magnifierState
   });
 
+  const onPointEditingPointerMove = useCallback((event: ReactPointerEvent<SVGSVGElement>) => {
+    onInteractionPointerMove(event);
+    if (event.pointerType !== "pen" || !session.matches({ work: { objects: "editingPoints" } })) return;
+    const matrix = interactionSvgRef.current?.getScreenCTM();
+    if (!matrix) return;
+    let nearest: string | null = null;
+    let distanceSquared = POINT_TARGET_RADIUS_PX ** 2;
+    for (const display of handleDisplays) {
+      if (display.kind !== "move-handle" || display.handle.kind !== "path-point" ||
+        display.handle.sourceRef.sourceId !== selectedCurve?.path.sourceRef.sourceId) continue;
+      const x = display.point.x * matrix.a + display.point.y * matrix.c + matrix.e;
+      const y = display.point.x * matrix.b + display.point.y * matrix.d + matrix.f;
+      const distance = (x - event.clientX) ** 2 + (y - event.clientY) ** 2;
+      if (distance > distanceSquared) continue;
+      nearest = display.handle.id;
+      distanceSquared = distance;
+    }
+    setHoveredHandleId(nearest);
+  }, [handleDisplays, onInteractionPointerMove, selectedCurve, session]);
+
+  const eraserGestureRef = useRef<{ pointerId: number; last: { x: number; y: number }; strokes: EraserStroke[]; touched: Set<string>; mergeKey: string; baseSource: string;
+    spans: Map<string, { from: number; to: number }>; region: paper.PathItem | null; radius: number; radiusPx: number; whole: boolean;
+    toWorld: (point: { x: number; y: number }) => WorldPoint | null; cut: (id: string) => CuttablePath | null; cuts: Map<string, CuttablePath | null> } | null>(null);
+  const eraseAt = useCallback((point: { x: number; y: number }) => {
+    const gesture = eraserGestureRef.current;
+    if (!gesture) return;
+    const from = gesture.toWorld(gesture.last), to = gesture.toWorld(point);
+    if (!from || !to) return;
+    if (gesture.region && Math.hypot(to.x - from.x, to.y - from.y) < gesture.radius / 4) return;
+    const ids = sweptStrokeIds(gesture.strokes, gesture.last, point, gesture.radiusPx).filter((id) => !gesture.touched.has(id));
+    gesture.last = point;
+    const capsule = sweepCapsule(from, to, gesture.radius);
+    gesture.region = gesture.region ? gesture.region.unite(capsule, { insert: false }) : capsule;
+    ids.forEach((id) => gesture.touched.add(id));
+    if (gesture.touched.size === 0) return;
+    const edits = [...gesture.touched].flatMap((id) => {
+      const span = gesture.spans.get(id);
+      if (!span) return [];
+      if (gesture.whole) return [{ ...wholeLineSpan(gesture.baseSource, span), text: "" }];
+      if (!gesture.cuts.has(id)) gesture.cuts.set(id, gesture.cut(id));
+      const cut = gesture.cuts.get(id);
+      const pieces = cut && gesture.region ? remainingStatements(cut, gesture.region, gesture.radius / 20) : [];
+      if (pieces === null) return [];
+      if (pieces.length === 0) return [{ ...wholeLineSpan(gesture.baseSource, span), text: "" }];
+      return [{ ...span, text: pieces.join(`\n${lineIndentAtOffset(gesture.baseSource, span.from)}`) }];
+    }).sort((left, right) => left.from - right.from);
+    let after = gesture.baseSource;
+    let end = Infinity;
+    for (const edit of edits.reverse()) {
+      if (edit.to > end) continue;
+      after = after.slice(0, edit.from) + edit.text + after.slice(edit.to);
+      end = edit.from;
+    }
+    const current = useEditorStore.getState();
+    if (after === current.source) return;
+    dispatch({ type: "REPLACE_FREEHAND_RESULT", from: 0, before: current.source, after, expectedSourceRevision: current.sourceRevision, historyMergeKey: gesture.mergeKey, historyLabel: "Erase strokes" });
+  }, [dispatch]);
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      if (eraserGestureRef.current?.pointerId !== event.pointerId) return;
+      event.preventDefault();
+      eraseAt({ x: event.clientX, y: event.clientY });
+    };
+    const finish = (event: PointerEvent) => {
+      if (eraserGestureRef.current?.pointerId !== event.pointerId) return;
+      if (event.type === "pointerup") eraseAt({ x: event.clientX, y: event.clientY });
+      eraserGestureRef.current = null;
+    };
+    window.addEventListener("pointermove", move, { passive: false });
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+  }, [eraseAt]);
+  const pendingPreviewGestureRef = useRef<((
+    { origin: "svg"; event: ReactPointerEvent<SVGSVGElement> } |
+    { origin: "viewport"; event: ReactPointerEvent<HTMLDivElement>; element: HTMLDivElement }
+  ) & { events: PointerEvent[]; ended: boolean; cancelled: boolean;
+    source: string; revision: number; documentId: string; tool: "addFreehand" | "erase";
+  }) | null>(null);
+
+  const startEraser = useCallback((event: ReactPointerEvent<SVGSVGElement>) => {
+    const current = useEditorStore.getState();
+    if (current.activeDocumentId === freehandResultOffer?.documentId && current.sourceRevision === freehandResultOffer.sourceRevision) {
+      dismissFreehandOffer();
+      const settled = useEditorStore.getState();
+      if (event.button === 0 && (toolMode === "addFreehand" || toolMode === "erase")) {
+        pendingPreviewGestureRef.current = { origin: "svg", event, events: [], ended: false, cancelled: false, source: settled.source,
+          revision: settled.sourceRevision, documentId: settled.activeDocumentId, tool: toolMode };
+        event.preventDefault(); event.stopPropagation();
+        return;
+      }
+      if (settled.source !== source) { event.preventDefault(); event.stopPropagation(); return; }
+    }
+    if (toolMode !== "erase" || event.button !== 0) {
+      if ((toolMode === "select" || toolMode === "lasso") && heldSelection) {
+        const target = event.target instanceof Element ? event.target.closest("[data-source-id], [data-hit-region-target-id]") : null;
+        const sourceId = target?.getAttribute("data-source-id") ?? target?.getAttribute("data-hit-region-target-id");
+        const blocked = target === null ? event.pointerType !== "touch" : !(sourceId && heldSelection.has(sourceId));
+        if (blocked) { event.preventDefault(); event.stopPropagation(); }
+      }
+      return;
+    }
+    event.preventDefault(); event.stopPropagation();
+    if (snapshot.source !== source) {
+      pendingPreviewGestureRef.current = { origin: "svg", event, events: [], ended: false, cancelled: false, source,
+        revision: sourceRevision, documentId: activeDocumentId, tool: "erase" };
+      return;
+    }
+    const inkEntries = originalStrokes(source);
+    const eligible = new Set(snapshot.scene?.elements.filter((element) => {
+      if ((element.kind !== "Path" && element.kind !== "Circle" && element.kind !== "Ellipse") || lockedElementIds.has(element.sourceRef.sourceId)) return false;
+      const span = element.sourceRef.sourceSpan;
+      const envelope = inkEntries.find((entry) => span.from >= entry.drawingFrom && span.to <= entry.drawingTo);
+      return !envelope || !snapshot.scene?.elements.some((component) => lockedElementIds.has(component.sourceRef.sourceId) && component.sourceRef.sourceSpan.from >= envelope.drawingFrom && component.sourceRef.sourceSpan.to <= envelope.drawingTo);
+    }).map((element) => element.sourceRef.sourceId));
+    const svg = interactionSvgRef.current, viewBox = svgResult?.viewBox;
+    if (!svg || !viewBox) return;
+    const toWorld = (point: { x: number; y: number }) => clientToWorldPoint(makeClientPoint(px(point.x), px(point.y)), svg, viewBox);
+    const { eraserSize, eraserMode } = useSettingsStore.getState().settings.toolbar;
+    const radiusPx = eraserSize / 2;
+    const origin = toWorld({ x: event.clientX, y: event.clientY }), side = toWorld({ x: event.clientX + radiusPx, y: event.clientY });
+    if (!origin || !side) return;
+    const handles = snapshot.editHandles;
+    const scene = snapshot.scene;
+    eraserGestureRef.current = { pointerId: event.pointerId, last: { x: event.clientX, y: event.clientY },
+      strokes: collectEraserStrokes(svgLayerHostRef.current, eligible), touched: new Set(), mergeKey: `erase-${event.pointerId}-${performance.now()}`,
+      baseSource: source, spans: new Map(scene?.elements.filter((element) => element.kind === "Path" || element.kind === "Circle" || element.kind === "Ellipse").map((element) => {
+        const span = element.sourceRef.sourceSpan;
+        const entry = inkEntries.find((item) => span.from >= item.drawingFrom && span.to <= item.drawingTo);
+        return [element.sourceRef.sourceId, entry ? { from: entry.from, to: entry.to } : pathStatementSpan(source, element.sourceRef.sourceId, editParseOptions) ?? span];
+      })),
+      region: null, radius: Math.hypot(side.x - origin.x, side.y - origin.y), radiusPx, whole: eraserMode === "whole", toWorld, cuts: new Map(),
+      cut: (id) => {
+        const element = scene?.elements.find((item) => item.sourceRef.sourceId === id);
+        if (!element) return null;
+        const span = element.sourceRef.sourceSpan;
+        const entry = inkEntries.find((item) => span.from >= item.drawingFrom && span.to <= item.drawingTo);
+        if (entry && source.slice(entry.drawingFrom, entry.drawingTo).trim() !== source.slice(span.from, span.to).trim()) return null;
+        return cuttablePath(source, id, handles, editParseOptions, scene?.elements ?? []);
+      } };
+    dispatch({ type: "CLEAR_SELECTION" });
+    eraseAt({ x: event.clientX, y: event.clientY });
+  }, [activeDocumentId, dismissFreehandOffer, dispatch, editParseOptions, eraseAt, freehandResultOffer, heldSelection, lockedElementIds, snapshot.editHandles,
+    snapshot.scene, snapshot.source, source, sourceRevision, svgResult?.viewBox, toolMode]);
+
+  useEffect(() => {
+    const collect = (event: PointerEvent) => {
+      const pending = pendingPreviewGestureRef.current;
+      if (pending?.event.pointerId !== event.pointerId) return;
+      const samples = event.type === "pointermove" && typeof event.getCoalescedEvents === "function" ? event.getCoalescedEvents() : [];
+      pending.events.push(...(samples.length > 0 ? samples : [event]));
+      if (event.type !== "pointermove") { pending.ended = true; pending.cancelled = event.type === "pointercancel"; }
+    };
+    window.addEventListener("pointermove", collect, true);
+    window.addEventListener("pointerup", collect, true);
+    window.addEventListener("pointercancel", collect, true);
+    return () => {
+      window.removeEventListener("pointermove", collect, true);
+      window.removeEventListener("pointerup", collect, true);
+      window.removeEventListener("pointercancel", collect, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingPreviewGestureRef.current;
+    if (!pending) return;
+    const current = useEditorStore.getState();
+    if (pending.documentId !== activeDocumentId || pending.tool !== toolMode || pending.source !== source || pending.revision !== sourceRevision) {
+      pendingPreviewGestureRef.current = null; return;
+    }
+    if (snapshot.source !== pending.source || current.source !== pending.source) return;
+    pendingPreviewGestureRef.current = null;
+    if (pending.cancelled) return;
+    if (pending.tool === "addFreehand") {
+      if (pending.origin === "svg") onInteractionPointerDown(pending.event);
+      else {
+        const resumedEvent: ReactPointerEvent<HTMLDivElement> = { ...pending.event, currentTarget: pending.element,
+          preventDefault: () => { pending.event.preventDefault(); }, stopPropagation: () => { pending.event.stopPropagation(); },
+          persist: () => { pending.event.persist(); }, isDefaultPrevented: () => pending.event.isDefaultPrevented(),
+          isPropagationStopped: () => pending.event.isPropagationStopped() };
+        onViewportPointerDown(resumedEvent);
+      }
+      if (dragRef.current?.kind !== "tool-freehand") return;
+      let points = dragRef.current.points;
+      for (const event of pending.events) {
+        const world = resolveWorldFromViewportClient(makeClientPoint(px(event.clientX), px(event.clientY)));
+        if (world) {
+          const drag = dragRef.current;
+          if (drag?.kind === "tool-freehand" && drag.hold && Math.hypot(event.clientX - drag.hold.startClient.x, event.clientY - drag.hold.startClient.y) > POINT_HOLD_SLOP_PX) drag.hold = null;
+          points = appendFreehandSamplePoint(world, { event, world }) ?? points;
+        }
+      }
+      const drag = dragRef.current;
+      if (drag?.kind === "tool-freehand") setDragState({ ...drag, points });
+      if (pending.ended) finalizeFreehandDraft(points);
+    } else if (pending.origin === "svg") {
+      startEraser(pending.event);
+      for (const event of pending.events) eraseAt({ x: event.clientX, y: event.clientY });
+      if (pending.ended) eraserGestureRef.current = null;
+    }
+  }, [activeDocumentId, appendFreehandSamplePoint, eraseAt, finalizeFreehandDraft, onInteractionPointerDown, onViewportPointerDown, resolveWorldFromViewportClient,
+    setDragState, snapshot.source, source, sourceRevision, startEraser, toolMode]);
+
+  const elementDoubleTap = (sourceId: string, at: ClientPoint) => {
+    cancelPendingFrameToggle();
+    if (selectedCurve?.path.sourceRef.sourceId !== sourceId) return;
+    if (session.matches({ work: { objects: "selecting" } })) { setTouchNodeSelection(true); return; }
+    if (session.matches({ work: { objects: "editingPoints" } })) insertPathPointAt(at, sourceId);
+  };
+  const elementDoubleTapRef = useRef(elementDoubleTap);
+  elementDoubleTapRef.current = elementDoubleTap;
+  const pressElement = useCallback((event: ReactPointerEvent<SVGElement>, sourceId: string, region?: HitRegion) => {
+    onElementPointerDown(event, sourceId, region);
+    if (toolMode !== "select" || event.button !== 0) return;
+    whenTapped(event, pointMoveHoldMs, (up) => {
+      if (completesDoubleTap(`element:${sourceId}`, up)) elementDoubleTapRef.current(sourceId, makeClientPoint(px(up.clientX), px(up.clientY)));
+    });
+    const drag = dragRef.current;
+    if (event.pointerType !== "pen" || drag?.kind !== "element" || drag.pointerId !== event.pointerId) return;
+    const target = pointTargetAt(drag.startWorld);
+    if (!target?.movable || !selectedCurve?.handles.some((handle) => handle.id === target.handle.id)) return;
+    setPointHold({ pointerId: event.pointerId, world: drag.startWorld, target: target.handle.world });
+  }, [completesDoubleTap, onElementPointerDown, pointMoveHoldMs, pointTargetAt, selectedCurve, toolMode]);
+
+  const handleCurveNodePointerDown = useCallback((event: ReactPointerEvent<SVGElement>, handle: EditHandle) => {
+    if (lockedElementIds.has(handle.sourceRef.sourceId)) { event.preventDefault(); event.stopPropagation(); return; }
+    if (heldSelection && !heldSelection.has(handle.sourceRef.sourceId)) { event.stopPropagation(); return; }
+    const movesPoint = event.pointerType === "pen" && fingerHeld();
+    if (handle.kind === "path-point" && session.matches({ work: { objects: "selecting" } }) && !movesPoint) { pressElement(event, handle.sourceRef.sourceId); return; }
+    if (handle.kind === "path-point" && selectedCurve) {
+      const handles = snapshot.editHandles.filter((item) => item.kind === "path-point" && item.sourceRef.sourceId === handle.sourceRef.sourceId)
+        .sort((left, right) => left.sourceRef.sourceSpan.from - right.sourceRef.sourceSpan.from);
+      const index = handles.findIndex((item) => item.id === handle.id);
+      if (index >= 0) {
+        if (event.shiftKey || event.ctrlKey || event.metaKey) {
+          event.preventDefault(); event.stopPropagation();
+          setSelectedNodeIndices((indices) => { const next = new Set(indices); if (next.has(index)) next.delete(index); else next.add(index); return next; });
+          dispatch({ type: "SET_ACTIVE_HANDLE", handleId: handle.id });
+          return;
+        }
+        if (!touchNodeSelection) setSelectedNodeIndices(new Set([index]));
+        else if (!selectedNodeIndices.has(index)) setSelectedNodeIndices((indices) => new Set(indices).add(index));
+        else {
+          whenTapped(event, pointMoveHoldMs, () => {
+            setSelectedNodeIndices((indices) => { const next = new Set(indices); next.delete(index); return next; });
+          });
+        }
+      }
+    }
+    onHandlePointerDown(event, handle);
+  }, [dispatch, fingerHeld, heldSelection, lockedElementIds, onHandlePointerDown, pointMoveHoldMs, pressElement, selectedCurve, selectedNodeIndices, session, snapshot.editHandles, touchNodeSelection]);
+
+  const selectedCurveId = selectedCurve?.path.sourceRef.sourceId ?? null;
+  const selectedCurveIsDrawnPath = selectedPathForFit !== null;
+  const selectedNodeActionCapabilities = useMemo(() => {
+    if (selectedCurveId === null || selectedNodeIndices.size === 0) return { delete: false, smooth: false };
+    if (selectedCurveIsDrawnPath) return { delete: true, smooth: true };
+    return {
+      delete: editSemanticCurveNodes(source, selectedCurveId, selectedNodeIndices, "delete", autoSmoothNodes, activeFigureId, lockedElementIds).kind === "success",
+      smooth: editSemanticCurveNodes(source, selectedCurveId, selectedNodeIndices, "smooth", autoSmoothNodes, activeFigureId, lockedElementIds).kind === "success"
+    };
+  }, [activeFigureId, autoSmoothNodes, lockedElementIds, selectedCurveId, selectedCurveIsDrawnPath, selectedNodeIndices, source]);
+
+  const editSelectedNodes = useCallback((operation: "delete" | "smooth") => {
+    if (!selectedCurve || (operation === "delete" && selectedNodeIndices.size === 0)) return;
+    const selected = selectedNodeIndices.size > 0 ? selectedNodeIndices : new Set(selectedCurve.handles.map((_, index) => index));
+    if (selectedPathForFit) {
+      const { path, sourcePath, original, from } = selectedPathForFit;
+      const survivingCount = sourcePath.commands.length - (operation === "delete" ? selected.size : 0);
+      if (survivingCount < 2) {
+        const deletion = editSemanticCurveNodes(source, path.sourceRef.sourceId, selected, "delete", autoSmoothNodes, activeFigureId, lockedElementIds);
+        if (deletion.kind !== "success") { setWarning(deletion.reason); return; }
+        dispatch({ type: "REPLACE_FREEHAND_RESULT", from: 0, before: source, after: deletion.source, expectedSourceRevision: sourceRevision });
+      } else {
+        const after = editAuthoredCurveNodes(sourcePath, original, selected, operation, autoSmoothNodes);
+        if (!after) { setWarning("Could not edit the selected curve nodes."); return; }
+        dispatch({ type: "REPLACE_FREEHAND_RESULT", from, before: original, after, expectedSourceRevision: sourceRevision });
+      }
+    } else {
+      const result = editSemanticCurveNodes(source, selectedCurve.path.sourceRef.sourceId, selectedNodeIndices, operation, autoSmoothNodes, activeFigureId, lockedElementIds);
+      if (result.kind !== "success") { setWarning(result.reason); return; }
+      dispatch({ type: "REPLACE_FREEHAND_RESULT", from: 0, before: source, after: result.source, expectedSourceRevision: sourceRevision });
+    }
+    setSelectedNodeIndices(new Set());
+  }, [activeFigureId, autoSmoothNodes, dispatch, lockedElementIds, selectedCurve, selectedNodeIndices, selectedPathForFit, source, sourceRevision]);
+
+  const popupClosingPressRef = useRef(false);
+  const onViewportPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    popupClosingPressRef.current = pressClosedAPopup(event.nativeEvent) && toolMode !== "addFreehand" && toolMode !== "erase";
+    if (popupClosingPressRef.current) event.stopPropagation();
+  }, [toolMode]);
+  const onViewportClickCapture = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!popupClosingPressRef.current) return;
+    popupClosingPressRef.current = false;
+    event.stopPropagation();
+  }, []);
+
+  const exitPointEditing = useCallback(() => {
+    if (!canvasSession.getSnapshot().matches({ work: { objects: "editingPoints" } })) return false;
+    setSelectedNodeIndices(new Set());
+    setTouchNodeSelection(false);
+    dispatch({ type: "SET_ACTIVE_HANDLE", handleId: null });
+    return true;
+  }, [dispatch]);
   const handleBackgroundClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement | SVGSVGElement>) => {
-      if (pendingNodePositionTargetPick && event.target === event.currentTarget) {
+      if (event.target !== event.currentTarget || suppressNextBackgroundClickRef.current) { onBackgroundClick(event); return; }
+      if (pendingNodePositionTargetPick) {
         event.preventDefault();
         clearPendingNodePositionTargetPick();
         return;
       }
+      const doubleTap = completesDoubleTap("background", event);
+      if (heldSelection) {
+        setSelectedNodeIndices(new Set());
+        if (doubleTap) exitPointEditing();
+        return;
+      }
+      setSelectedNodeIndices(new Set());
+      setHoveredHandleId(null);
+      dispatch({ type: "SET_HOVERED_ELEMENT", id: null });
+      dispatch({ type: "SET_ACTIVE_HANDLE", handleId: null });
       onBackgroundClick(event);
     },
-    [clearPendingNodePositionTargetPick, onBackgroundClick, pendingNodePositionTargetPick]
+    [clearPendingNodePositionTargetPick, completesDoubleTap, dispatch, exitPointEditing, heldSelection, onBackgroundClick, pendingNodePositionTargetPick]
   );
+  useEffect(() => {
+    if (!session.matches({ work: { objects: "editingPoints" } })) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea"))) return;
+      exitPointEditing();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => { window.removeEventListener("keydown", onKeyDown, true); };
+  }, [exitPointEditing, session]);
 
   const {
     onViewportKeyDown,
@@ -3306,6 +4477,7 @@ export const CanvasPanel = memo(function CanvasPanel({
     closeTextEditingSession,
     setMarqueeDraft,
     selectedElementIds,
+    activeHandleId,
     applyActionWithFeedback,
     snapshot,
     source,
@@ -3330,22 +4502,21 @@ export const CanvasPanel = memo(function CanvasPanel({
     setViewportSize,
     canvasTransform,
     canvasTransformRef,
+    autoViewRef,
     selectedElementIds,
     selectedElementIdsRef,
     svgResult,
     svgResultRef,
-    fitToContentModeActive,
-    fitToContentModeActiveRef,
     sourceBoundsSvg,
     sourceBoundsSvgRef,
     resizeFramesBySource,
     liveResizeFramesRef,
     previousViewBoxRef,
     dispatchCanvasTransform,
+    navigateCanvas,
     zoomSpeed,
     MIN_SCALE,
     MAX_SCALE: maxZoomScale,
-    setFitToContentModeActive
   });
 
   useCanvasGuideEffects({
@@ -3430,9 +4601,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     if (snapshot.source === source) {
       return;
     }
-    // Source changes caused by an active drag's own applies must not wipe the
-    // overlay (the next pointermove overwrites it anyway); only external edits
-    // invalidate the lines.
     if (dragRef.current) {
       return;
     }
@@ -3450,32 +4618,11 @@ export const CanvasPanel = memo(function CanvasPanel({
   });
 
   useEffect(() => {
-    if (toolMode !== "select") {
-      setExpandedDensePathSourceId(null);
-      return;
-    }
-    setExpandedDensePathSourceId((current) => {
-      if (!current) {
-        return current;
-      }
-      if (!selectedElementIds.has(current)) {
-        return null;
-      }
-      if (!densePathSourceIds.has(current)) {
-        return null;
-      }
-      return current;
-    });
-  }, [densePathSourceIds, selectedElementIds, toolMode]);
-
-  useEffect(() => {
     if (toolMode === "select") {
-      setPathDraft(null);
       setFreehandDraft(null);
       setPathSegmentDraft(null);
       setToolDraft(null);
       setBezierBendDraft(null);
-      setPendingBezier(null);
       setToolCursorWorld(null);
       setSnapLines([]);
       if (
@@ -3490,7 +4637,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     }
 
     if (toolMode !== "addPath") {
-      setPathDraft(null);
       setPathSegmentDraft(null);
       if (dragRef.current?.kind === "tool-path-segment") {
         setDragState(null);
@@ -3505,7 +4651,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     }
 
     if (toolMode !== "addBezier") {
-      setPendingBezier(null);
       setBezierBendDraft(null);
       if (dragRef.current?.kind === "tool-bezier-bend") {
         setDragState(null);
@@ -3517,7 +4662,7 @@ export const CanvasPanel = memo(function CanvasPanel({
       setDragState(null);
       setMarqueeDraft(null);
     }
-  }, [closeTextEditingSession, setDragState, toolMode]);
+  }, [closeTextEditingSession, setDragState, setFreehandDraft, toolMode]);
 
   useCanvasTextEditingEffects({
     toolMode,
@@ -3528,12 +4673,12 @@ export const CanvasPanel = memo(function CanvasPanel({
     resolveEditableTextTargetById,
     resolveRenderedMathTextElement,
     viewportRef,
-    pendingAdornmentTextEditTargetId,
+    pendingTextEditTargetId,
     snapshot,
     source,
     sourceRevision,
     startTextEditingSession,
-    setPendingAdornmentTextEditTargetId,
+    setPendingTextEditTargetId,
     canvasTransform,
     svgResult
   });
@@ -3543,7 +4688,10 @@ export const CanvasPanel = memo(function CanvasPanel({
     if (!pending) {
       return;
     }
-    if (snapshot.source !== source) {
+    if (snapshot.source !== source || source !== useEditorStore.getState().source) {
+      return;
+    }
+    if (snapshot.activeFigureId !== activeFigureId) {
       return;
     }
 
@@ -3577,12 +4725,15 @@ export const CanvasPanel = memo(function CanvasPanel({
         );
 
     dispatch({ type: "SELECT", id: selectedId, additive: false });
-  }, [dispatch, snapshot.scene, snapshot.source, source]);
+    if (!pending.editText) return;
+    setPendingTextEditTargetId(selectedId);
+    if (untypedTextRef.current) untypedTextRef.current.sourceId = selectedId;
+  }, [activeFigureId, dispatch, snapshot.activeFigureId, snapshot.scene, snapshot.source, source]);
 
   const dragControllerConfig = useMemo(() => ({
     applyActionWithFeedback,
     dispatch,
-    dispatchCanvasTransform,
+    dispatchCanvasTransform: navigateCanvas,
     logSnapDebug,
     queueSelectionForAddedElement,
     snapshotSource: snapshot.source,
@@ -3627,7 +4778,7 @@ export const CanvasPanel = memo(function CanvasPanel({
     creationFillColor,
     creationStrokeColor,
     dispatch,
-    dispatchCanvasTransform,
+    navigateCanvas,
     dragRef,
     finalizeFreehandDraft,
     interactionSvgRef,
@@ -3648,7 +4799,6 @@ export const CanvasPanel = memo(function CanvasPanel({
     setNodeAnchorOverlay,
     setPathAttachedNodePreview,
     setPathSegmentDraft,
-    setPendingBezier,
     setSnapLines,
     setToolCursorWorld,
     setToolDraft,
@@ -3706,15 +4856,15 @@ export const CanvasPanel = memo(function CanvasPanel({
 
   const handleHalfSize = (handleSizePx / 2) / Math.max(canvasTransform.scale, 1e-3);
   const handleStrokeWidth = 1.2 / Math.max(canvasTransform.scale, 1e-3);
-  const curveControlStrokeWidth = 1.1 / Math.max(canvasTransform.scale, 1e-3);
-  const selectionStrokeWidth = 1.1 / Math.max(canvasTransform.scale, 1e-3);
+  const curveControlStrokeWidth = 1.1;
+  const selectionStrokeWidth = 1.1;
   const selectionDragStrokeWidth = 12 / Math.max(canvasTransform.scale, 1e-3);
-  const gridMinorStrokeWidth = 0.6 / Math.max(canvasTransform.scale, 1e-3);
-  const gridMajorStrokeWidth = 0.9 / Math.max(canvasTransform.scale, 1e-3);
-  const gridAxisStrokeWidth = 1.1 / Math.max(canvasTransform.scale, 1e-3);
-  const guideStrokeWidth = 1 / Math.max(canvasTransform.scale, 1e-3);
-  const guideHitStrokeWidth = 12 / Math.max(canvasTransform.scale, 1e-3);
-  const snapStrokeWidth = 1 / Math.max(canvasTransform.scale, 1e-3);
+  const gridMinorStrokeWidth = 1;
+  const gridMajorStrokeWidth = 1.25;
+  const gridAxisStrokeWidth = 2;
+  const guideStrokeWidth = 1;
+  const guideHitStrokeWidth = 12;
+  const snapStrokeWidth = 1;
   const snapCrossSize = 3 / Math.max(canvasTransform.scale, 1e-3);
   const snapSourceNames = useMemo(() => {
     const names = new Map<string, string>();
@@ -3819,6 +4969,7 @@ export const CanvasPanel = memo(function CanvasPanel({
         includeEditEquationForSingleNode: contextMenuState?.includeEditEquationForSingleNode ?? false,
         nodePositioningAction: contextMenuState?.nodePositioningAction ?? null,
         includePathSubmenuForSingleSelection: contextMenuState?.includePathSubmenuForSingleSelection ?? false,
+        includeSimplifyPathForSingleSelection: contextMenuState?.includePathSubmenuForSingleSelection === true && simplifiableCurve !== null,
         includeFlattenForeach: contextMenuState?.includeFlattenForeach ?? false,
         includeMatrixMultiInsertRowAbove: contextMenuState?.includeMatrixMultiInsertRowAbove ?? false,
         includeMatrixMultiInsertRowBelow: contextMenuState?.includeMatrixMultiInsertRowBelow ?? false,
@@ -3831,6 +4982,7 @@ export const CanvasPanel = memo(function CanvasPanel({
       contextMenuState?.includeEditEquationForSingleNode,
       contextMenuState?.nodePositioningAction,
       contextMenuState?.includePathSubmenuForSingleSelection,
+      simplifiableCurve,
       contextMenuState?.includeFlattenForeach,
       contextMenuState?.includeMatrixMultiInsertRowAbove,
       contextMenuState?.includeMatrixMultiInsertRowBelow,
@@ -3841,9 +4993,252 @@ export const CanvasPanel = memo(function CanvasPanel({
     ]
   );
 
+  const selectedOriginalKey = selectedOriginal?.stroke.key ?? null;
+  const originalStrokeActions: StripEntry[] = selectedOriginalKey !== null ? [
+    { kind: "action", label: "Restore Original Stroke", icon: RiHistoryLine, run: () => { restoreOriginalStroke(selectedOriginalKey); } }
+  ] : [];
+  const refinementOriginalKey = freehandResultOffer?.originalStroke?.key ?? null;
+  const selectionControlsShown = toolMode === "select" || toolMode === "lasso";
+  const selectionStrip = ((): StripEntry[] | null => {
+    if (!selectionControlsShown || selectedElementIds.size === 0 || freehandResultOffer) return null;
+    const commandAction = (label: string, icon: RemixiconComponentType, id: AppMenuCommandId): StripEntry[] =>
+      commandRuntime.bindings[id].enabled ? [{ kind: "action", label, icon, run: () => { commandRuntime.runCommand(id, "context-menu"); } }] : [];
+    const locked = lockedSelection !== null && sameIds(lockedSelection, selectedElementIds);
+    const lock: StripEntry = { kind: "lock", locked, toggle: () => { setLockedSelection(locked ? null : new Set(selectedElementIds)); } };
+    const duplicate = commandAction("Duplicate", RiFileCopyLine, APP_MENU_COMMAND_IDS.DUPLICATE);
+    const group = commandAction("Group", RiGroup2Line, APP_MENU_COMMAND_IDS.GROUP);
+    const ungroup = commandAction("Ungroup", RiGroup2Line, APP_MENU_COMMAND_IDS.UNGROUP);
+    const more: StripEntry = { kind: "menu", label: "More", icon: RiMoreLine, items: OBJECT_MENU_MORE_ITEMS };
+    if (selectedElementIds.size > 1) {
+      return [
+        { kind: "menu", label: "Align", icon: RiAlignItemLeftLine, items: ALIGN_ITEMS },
+        { kind: "menu", label: "Distribute", icon: RiLayoutColumnLine, items: DISTRIBUTE_ITEMS },
+        ...group,
+        lock, ...duplicate, more
+      ];
+    }
+    if (!selectedCurve) return [...originalStrokeActions, ...ungroup, lock, ...duplicate, more];
+    const pointCount = selectedNodeIndices.size;
+    if (pointCount === 0 && !touchNodeSelection) {
+      return [
+        { kind: "action", label: "Edit Points", icon: RiPenNibLine, run: () => { setTouchNodeSelection(true); } },
+        ...(simplifiableCurve ? [{ kind: "action" as const, label: "Simplify", icon: RiMagicLine, run: simplifySelectedPath }] : []),
+        ...originalStrokeActions, ...ungroup, lock, ...duplicate, more
+      ];
+    }
+    return [
+      ...(pointCount > 0 && selectedNodeActionCapabilities.smooth
+        ? [{ kind: "action" as const, label: "Smooth", icon: RiRoundedCorner, run: () => { editSelectedNodes("smooth"); } }]
+        : []),
+      ...(pointCount === 1 ? commandAction("Corner", RiTriangleLine, APP_MENU_COMMAND_IDS.PATH_POINT_CORNER) : []),
+      ...(pointCount === 1 ? commandAction("Split", RiScissorsCutLine, APP_MENU_COMMAND_IDS.PATH_SPLIT) : []),
+      ...(selectedNodeActionCapabilities.delete
+        ? [{ kind: "action" as const, label: "Delete", icon: RiDeleteBinLine, run: () => { editSelectedNodes("delete"); } }]
+        : []),
+      { kind: "action", label: "Done", icon: RiCheckLine, run: () => { exitPointEditing(); } }
+    ];
+  })();
+  const [freehandPopupSize, setFreehandPopupSize] = useState({ width: 268, height: 240 });
+  const measureFreehandPopup = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return;
+    const measure = () => { setFreehandPopupSize({ width: element.offsetWidth, height: element.scrollHeight }); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => { observer.disconnect(); };
+  }, []);
+  const freehandPopupPosition = (() => {
+    const viewport = viewportRef.current?.getBoundingClientRect();
+    if (!freehandResultOffer || !svgResult || !viewport) return;
+    const screen = freehandResultOffer.rawWorldPoints.map((point) => worldToSvgPoint(point, svgResult.viewBox)).map((point) => ({
+      x: viewport.left + canvasTransform.translateX + (point.x - svgResult.viewBox.x) * canvasTransform.scale,
+      y: viewport.top + canvasTransform.translateY + (point.y - svgResult.viewBox.y) * canvasTransform.scale
+    }));
+    const stroke = { left: Math.min(...screen.map((p) => p.x)), right: Math.max(...screen.map((p) => p.x)), top: Math.min(...screen.map((p) => p.y)), bottom: Math.max(...screen.map((p) => p.y)) };
+    const insets = occupiedInsets();
+    const top = Math.max(viewport.top, insets.top) + 12;
+    const maxHeight = Math.max(0, Math.min(viewport.bottom, window.innerHeight - insets.bottom) - 12 - top);
+    const { width } = freehandPopupSize;
+    const height = Math.min(freehandPopupSize.height, maxHeight);
+    const leading = Math.max(viewport.left, insets.left) + 12;
+    const trailing = Math.min(viewport.right, window.innerWidth - insets.right) - 12 - width;
+    const bottom = top + maxHeight - height;
+    const corners = [{ left: leading, top: bottom }, { left: trailing, top: bottom }, { left: trailing, top }, { left: leading, top }];
+    const corner = corners.find((candidate) =>
+      candidate.left + width <= stroke.left || candidate.left >= stroke.right || candidate.top + height <= stroke.top || candidate.top >= stroke.bottom) ?? corners[0];
+    return { ...corner, maxHeight };
+  })();
+  const [selectionControlHeights, setSelectionControlHeights] = useState<ReadonlyMap<number, number>>(new Map());
+  const [selectionControlRowWidth, setSelectionControlRowWidth] = useState<number | null>(null);
+  const selectionControlObservers = useRef<{ content: MutationObserver; size: ResizeObserver } | null>(null);
+  const measureSelectionControl = useCallback((element: HTMLDivElement | null) => {
+    selectionControlObservers.current?.content.disconnect();
+    selectionControlObservers.current?.size.disconnect();
+    selectionControlObservers.current = null;
+    if (!element) {
+      setSelectionControlRowWidth(null);
+      return;
+    }
+    const contentHeight = () => element.scrollHeight + element.offsetHeight - element.clientHeight;
+    const measure = (known: ReadonlyMap<number, number>) => {
+      const width = Number.parseFloat(element.style.width);
+      const height = contentHeight();
+      return known.get(width) === height ? known : new Map(known).set(width, height);
+    };
+    const measureRow = (known: ReadonlyMap<number, number>) => {
+      const placed = element.style.width;
+      element.style.width = "max-content";
+      const rowWidth = Math.ceil(element.getBoundingClientRect().width);
+      const rowHeight = contentHeight();
+      element.style.width = placed;
+      setSelectionControlRowWidth(rowWidth);
+      return known.get(rowWidth) === rowHeight ? known : new Map(known).set(rowWidth, rowHeight);
+    };
+    const content = new MutationObserver(() => { setSelectionControlHeights(measure(measureRow(new Map()))); });
+    content.observe(element, { childList: true, subtree: true, characterData: true });
+    const size = new ResizeObserver(() => { setSelectionControlHeights(measure); });
+    size.observe(element);
+    selectionControlObservers.current = { content, size };
+    setSelectionControlHeights(measure(measureRow(new Map())));
+  }, []);
+  const stripBlockerStrokes = useMemo(() => {
+    const strokes = new Map<string, Array<{ x: number; y: number }> | null>();
+    if (selectedElementIds.size === 0) return strokes;
+    for (const region of hitRegions) {
+      const known = strokes.get(region.sourceId);
+      const samples = known === null ? null : strokeSamples(region, canvasTransform.scale);
+      strokes.set(region.sourceId, samples && known !== null ? [...(known ?? []), ...samples] : null);
+    }
+    return strokes;
+  }, [canvasTransform.scale, hitRegions, selectedElementIds]);
+  const pointHoldActionsRef = useRef({ pointTargetAt, startHandleDrag, selectedCurve });
+  pointHoldActionsRef.current = { pointTargetAt, startHandleDrag, selectedCurve };
+  useEffect(() => {
+    if (!pointHold) return;
+    const timer = window.setTimeout(() => {
+      setPointHold(null);
+      const drag = dragRef.current;
+      if (drag?.pointerId !== pointHold.pointerId) return;
+      const { pointTargetAt, startHandleDrag, selectedCurve } = pointHoldActionsRef.current;
+      const target = pointTargetAt(pointHold.world);
+      if (!target?.movable) return;
+      if (drag.kind === "tool-freehand" && drag.hold) {
+        setFreehandDraft(null);
+        startHandleDrag(target.handle, drag.pointerId);
+        return;
+      }
+      if (drag.kind !== "element" || drag.lastAppliedTotalDelta.x !== 0 || drag.lastAppliedTotalDelta.y !== 0) return;
+      const index = selectedCurve?.handles.findIndex((handle) => handle.id === target.handle.id) ?? -1;
+      if (index < 0 || !startHandleDrag(target.handle, drag.pointerId)) return;
+      const held = dragRef.current;
+      if (held?.kind === "handle") held.fromPenHold = true;
+      setSelectedNodeIndices(new Set([index]));
+      dispatch({ type: "SET_ACTIVE_HANDLE", handleId: target.handle.id });
+    }, pointMoveHoldMs);
+    const release = (event: PointerEvent) => { if (event.pointerId === pointHold.pointerId) setPointHold(null); };
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+    };
+  }, [dispatch, pointHold, pointMoveHoldMs, setFreehandDraft]);
+
+  const pointTargetMark = ((): PointTargetMark | null => {
+    if (toolMode === "lasso" || toolMode === "erase" || toolMode === "addBucket") return null;
+    const drag = dragRef.current;
+    if (toolMode === "select") {
+      if (drag?.kind === "handle" && drag.fromPenHold) return { world: drag.lastKnownWorld, state: "move", holdMs: pointMoveHoldMs };
+      const holds = drag?.kind === "element" && drag.pointerId === pointHold?.pointerId && drag.lastAppliedTotalDelta.x === 0 && drag.lastAppliedTotalDelta.y === 0;
+      return holds && pointHold?.target ? { world: pointHold.target, state: "hold", holdMs: pointMoveHoldMs } : null;
+    }
+    if (drag?.kind === "handle") return { world: drag.lastKnownWorld, state: "move", holdMs: pointMoveHoldMs };
+    if (drag?.kind === "tool-freehand" && drag.hold && pointHold?.target) return { world: pointHold.target, state: "hold", holdMs: pointMoveHoldMs };
+    const target = toolCursorWorld ? pointTargetAt(toolCursorWorld) : null;
+    return target ? { world: target.handle.world, state: "attach", holdMs: pointMoveHoldMs } : null;
+  })();
+
+  const selectionPopupStyle = (() => {
+    const viewport = viewportRef.current?.getBoundingClientRect();
+    const insets = occupiedInsets();
+    const leftEdge = Math.max((viewport?.left ?? 0), insets.left) + 8;
+    const rightEdge = Math.min((viewport?.right ?? window.innerWidth), window.innerWidth - insets.right) - 8;
+    const topEdge = Math.max((viewport?.top ?? 0), insets.top) + 8;
+    const bottomEdge = Math.min((viewport?.bottom ?? window.innerHeight), window.innerHeight - insets.bottom) - 8;
+    const width = Math.max(0, Math.min(selectionControlRowWidth ?? 300, Math.floor(rightEdge - leftEdge)));
+    const bounds = [...selectedElementIds].flatMap((id) => {
+      const box = sourceBoundsSvg.get(id) ?? scopeOverlay.boundsByScopeId.get(id);
+      return box ? [box] : [];
+    });
+    if (!viewport || !svgResult || bounds.length === 0) return { left: leftEdge, top: topEdge, width, maxHeight: Math.max(0, bottomEdge - topEdge) };
+    const toClientX = (x: number) => viewport.left + canvasTransform.translateX + (x - svgResult.viewBox.x) * canvasTransform.scale;
+    const toClientY = (y: number) => viewport.top + canvasTransform.translateY + (y - svgResult.viewBox.y) * canvasTransform.scale;
+    const box = {
+      left: toClientX(Math.min(...bounds.map((item) => item.minX))) - 8, right: toClientX(Math.max(...bounds.map((item) => item.maxX))) + 8,
+      top: toClientY(Math.min(...bounds.map((item) => item.minY))) - 8 - ROTATE_HANDLE_OFFSET_PX - 12, bottom: toClientY(Math.max(...bounds.map((item) => item.maxY))) + 8
+    };
+    const blockers = (selected: boolean): StripBlocker[] => [...sourceBoundsSvg].flatMap(([id, item]) => {
+      if (selectedElementIds.has(id) !== selected || !stripBlockerStrokes.has(id)) return [];
+      return [{
+        bounds: { left: toClientX(item.minX), right: toClientX(item.maxX), top: toClientY(item.minY), bottom: toClientY(item.maxY) },
+        stroke: stripBlockerStrokes.get(id)?.map((point) => ({ x: toClientX(point.x), y: toClientY(point.y) })) ?? null
+      }];
+    });
+    const others = blockers(false);
+    const own = blockers(true);
+    const anyHeight: number = selectionControlHeights.values().next().value ?? 112;
+    const area = { left: leftEdge, top: topEdge, right: rightEdge, bottom: bottomEdge };
+    const place = (subject: typeof box, blockers: readonly StripBlocker[]) => placeSelectionStrip({
+      area, subject, blockers, width,
+      heightAt: (controlWidth) => Math.min(selectionControlHeights.get(controlWidth) ?? anyHeight, Math.max(0, bottomEdge - topEdge))
+    });
+    const over = (blockers: readonly StripBlocker[]) =>
+      place({ left: box.left, right: box.right, top: topEdge, bottom: topEdge }, blockers) ??
+      place({ left: box.left, right: box.right, top: bottomEdge, bottom: bottomEdge }, blockers);
+    return place(box, others) ?? over([...others, ...own]) ?? place(box, []) ?? over(own) ??
+      { left: leftEdge, top: topEdge, width, maxHeight: Math.max(0, bottomEdge - topEdge) };
+  })();
+
+  const scopeBoundsRef = useRef(scopeOverlay.boundsByScopeId);
+  scopeBoundsRef.current = scopeOverlay.boundsByScopeId;
+  useEffect(() => {
+    let frame = 0;
+    const keepSubjectClear = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const viewport = viewportRef.current?.getBoundingClientRect();
+        const svg = svgResultRef.current;
+        const bounds = [...selectedElementIdsRef.current].flatMap((id) => {
+          const box = sourceBoundsSvgRef.current.get(id) ?? scopeBoundsRef.current.get(id);
+          return box ? [box] : [];
+        });
+        if (!viewport || !svg || bounds.length === 0) return;
+        const transform = canvasTransformRef.current;
+        const insets = occupiedInsets();
+        const toClientX = (x: number) => viewport.left + transform.translateX + (x - svg.viewBox.x) * transform.scale;
+        const toClientY = (y: number) => viewport.top + transform.translateY + (y - svg.viewBox.y) * transform.scale;
+        const shift = (low: number, high: number, min: number, max: number) =>
+          high - low > max - min ? (min + max - low - high) / 2 : low < min ? min - low : high > max ? max - high : 0;
+        const dx = shift(toClientX(Math.min(...bounds.map((box) => box.minX))), toClientX(Math.max(...bounds.map((box) => box.maxX))),
+          Math.max(viewport.left, insets.left) + 8, Math.min(viewport.right, window.innerWidth - insets.right) - 8);
+        const dy = shift(toClientY(Math.min(...bounds.map((box) => box.minY))), toClientY(Math.max(...bounds.map((box) => box.maxY))),
+          Math.max(viewport.top, insets.top) + 8, Math.min(viewport.bottom, window.innerHeight - insets.bottom) - 8);
+        if (dx === 0 && dy === 0) return;
+        navigateCanvas({ ...transform, translateX: transform.translateX + dx, translateY: transform.translateY + dy });
+      });
+    };
+    window.addEventListener(OCCUPIED_INSETS_EVENT, keepSubjectClear);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener(OCCUPIED_INSETS_EVENT, keepSubjectClear);
+    };
+  }, [navigateCanvas]);
+
   return (
     <>
       <CanvasPanelView
+        viewReady={viewReady}
         prefersNonBlinkingTextInsertionIndicator={prefersNonBlinkingTextInsertionIndicator}
         showRulers={showRulers}
         viewportSize={viewportSize}
@@ -3863,7 +5258,25 @@ export const CanvasPanel = memo(function CanvasPanel({
         onViewportDragOver={onViewportDragOver}
         onViewportDrop={onViewportDrop}
         onBackgroundClick={handleBackgroundClick}
-        onViewportPointerDown={onViewportPointerDown}
+        onViewportPointerDown={(event) => {
+          const current = useEditorStore.getState();
+          if (current.activeDocumentId === freehandResultOffer?.documentId && current.sourceRevision === freehandResultOffer.sourceRevision &&
+            toolMode === "addFreehand" && event.button === 0 && event.target === event.currentTarget) {
+            dismissFreehandOffer();
+            const settled = useEditorStore.getState();
+            pendingPreviewGestureRef.current = { origin: "viewport", event, element: event.currentTarget, events: [], ended: false, cancelled: false,
+              source: settled.source, revision: settled.sourceRevision, documentId: settled.activeDocumentId, tool: "addFreehand" };
+            event.preventDefault(); event.stopPropagation(); return;
+          }
+          if ((toolMode === "select" || toolMode === "lasso") && heldSelection && event.target === event.currentTarget && event.pointerType !== "touch") {
+            event.preventDefault();
+            setSelectedNodeIndices(new Set());
+            return;
+          }
+          onViewportPointerDown(event);
+        }}
+        onViewportPointerDownCapture={onViewportPointerDownCapture}
+        onViewportClickCapture={onViewportClickCapture}
         onViewportPointerUp={onViewportPointerUp}
         svgResult={svgResult}
         noActiveFigure={snapshot.figures.length > 0 && snapshot.activeFigureId == null}
@@ -3880,12 +5293,14 @@ export const CanvasPanel = memo(function CanvasPanel({
         repeatPreviewModel={repeatPreviewModel}
         interactionSvgRef={interactionSvgRef}
         onInteractionPointerDown={onInteractionPointerDown}
+        onInteractionPointerDownCapture={startEraser}
         onInteractionPointerUp={onInteractionPointerUp}
         onInteractionLostPointerCapture={onInteractionLostPointerCapture}
-        onInteractionPointerMove={onInteractionPointerMove}
+        onInteractionPointerMove={onPointEditingPointerMove}
         onInteractionPointerEnter={onInteractionPointerEnter}
         onInteractionPointerLeave={onInteractionPointerLeave}
         gridLines={gridLines}
+        gridOpacity={gridOpacity}
         gridMinorStrokeWidth={gridMinorStrokeWidth}
         gridMajorStrokeWidth={gridMajorStrokeWidth}
         gridAxisStrokeWidth={gridAxisStrokeWidth}
@@ -3903,16 +5318,32 @@ export const CanvasPanel = memo(function CanvasPanel({
         handleStrokeWidth={handleStrokeWidth}
         previewArrowPoints={previewArrowPoints}
         hitRegions={hitRegions}
-        hoveredElementId={hoveredElementId}
+        hoveredElementId={heldSelection && hoveredElementId && !heldSelection.has(hoveredElementId) ? null : hoveredElementId}
+        selectedElementIds={selectedElementIds}
         editableTextRegionKeys={editableTextRegionKeys}
         draggableSourceIds={draggableSourceIds}
         hitRegionCursorByTargetId={pendingNodePositionHitRegionCursorByTargetId}
-        onElementPointerDown={onElementPointerDown}
-        onElementContextMenu={onElementContextMenu}
+        onElementPointerDown={(event, sourceId, region) => {
+          if (toolMode === "erase" || lockedElementIds.has(sourceId)) { event.preventDefault(); event.stopPropagation(); return; }
+          if (heldSelection && !heldSelection.has(sourceId)) { event.stopPropagation(); return; }
+          setSelectedNodeIndices(new Set());
+          dispatch({ type: "SET_ACTIVE_HANDLE", handleId: null });
+          pressElement(event, sourceId, region);
+        }}
+        onElementContextMenu={(event, sourceId, region, handleId) => {
+          const handle = handleId ? snapshot.editHandles.find((candidate) => candidate.id === handleId) : null;
+          if (selectedNodeIndices.size > 1) { event.preventDefault(); event.stopPropagation(); return; }
+          if (handle?.kind === "path-control" || handle?.kind === "path-bend") {
+            event.preventDefault(); event.stopPropagation(); dispatch({ type: "SET_ACTIVE_HANDLE", handleId: handle.id }); return;
+          }
+          onElementContextMenu(event, sourceId, region, handleId);
+        }}
         onElementDoubleClick={onElementDoubleClick}
         onHoverChange={(id: string | null) => { dispatch({ type: "SET_HOVERED_ELEMENT", id }); }}
         nodePositionLinks={nodePositionLinks}
         marqueeBounds={marqueeBounds}
+        marqueeShape={marqueeDraft?.shape ?? "rectangle"}
+        marqueePoints={marqueeDraft && svgResult ? marqueeDraft.points.map((point) => worldToSvgPoint(point, svgResult.viewBox)) : []}
         selectionBoxes={selectionBoxes}
         adornmentHighlightBoxes={adornmentHighlightBoxes}
         selectedAdornmentConnectors={selectedAdornmentConnectors}
@@ -3920,7 +5351,8 @@ export const CanvasPanel = memo(function CanvasPanel({
         textSelectionOverlay={textSelectionOverlay}
         selectionDragStrokeWidth={selectionDragStrokeWidth}
         matrixSelectionSourceIds={matrixSelectionSourceIds}
-        curveControlLines={curveControlLines}
+        curveControlLines={curveControlLines.filter((line) => snapshot.editHandles.some((handle) => contextualControlHandleIds.has(handle.id) &&
+          (Math.hypot(handle.world.x - line.from.x, handle.world.y - line.from.y) < 0.01 || Math.hypot(handle.world.x - line.to.x, handle.world.y - line.to.y) < 0.01)))}
         curveControlStrokeWidth={curveControlStrokeWidth}
         nodeAnchorOverlay={pendingNodePositionAnchorOverlay ?? nodeAnchorOverlay}
         onNodeAnchorPointerDown={pendingNodePositionTargetPick ? handleNodeAnchorPointerDown : undefined}
@@ -3932,11 +5364,32 @@ export const CanvasPanel = memo(function CanvasPanel({
         }
         nodePositionTargetTooltip={nodePositionTargetTooltip}
         handleHalfSize={handleHalfSize}
-        handleDisplays={handleDisplays}
-        onHandlePointerDown={onHandlePointerDown}
-        onResizeHandlePointerDown={onResizeHandlePointerDown}
-        onRotateHandlePointerDown={onRotateHandlePointerDown}
+        pointTargetMark={pointTargetMark && svgResult ? { ...pointTargetMark, point: worldToSvgPoint(pointTargetMark.world, svgResult.viewBox) } : null}
+        freehandRawPoints={freehandResultOffer && svgResult ? freehandResultOffer.rawWorldPoints.map((point) => worldToSvgPoint(point, svgResult.viewBox)) : []}
+        freehandFitPoints={freehandResultOffer && svgResult && snapshot.source === source ? snapshot.editHandles.filter((handle) =>
+          handle.sourceRef.sourceSpan.from >= freehandResultOffer.from && handle.sourceRef.sourceSpan.to <= freehandResultOffer.from + freehandResultOffer.interpretation.source.length &&
+          (handle.kind === "path-point" || handle.kind === "node-position")).map((handle) => worldToSvgPoint(handle.world, svgResult.viewBox)) : []}
+        hoveredHandleId={hoveredHandleId}
+        onHandleHover={setHoveredHandleId}
+        selectedNodeHandleIds={new Set(snapshot.editHandles.filter((handle) => handle.kind === "path-point" && handle.sourceRef.sourceId === selectedCurve?.path.sourceRef.sourceId)
+          .sort((left, right) => left.sourceRef.sourceSpan.from - right.sourceRef.sourceSpan.from)
+          .filter((_, index) => selectedNodeIndices.has(index)).map((handle) => handle.id))}
+        handleDisplays={handleDisplays.filter((display) => display.kind !== "move-handle" || contextualControlHandleIds.has(display.handle.id) || (display.handle.kind !== "path-control" && display.handle.kind !== "path-bend"))}
+        onHandlePointerDown={handleCurveNodePointerDown}
+        onResizeHandlePointerDown={(event, sourceId, role, cursor) => {
+          if (lockedElementIds.has(sourceId)) { event.preventDefault(); event.stopPropagation(); return; }
+          onResizeHandlePointerDown(event, sourceId, role, cursor);
+        }}
+        onGroupScaleHandlePointerDown={handleGroupScalePointerDown}
+        onShearHandlePointerDown={handleShearPointerDown}
+        onGroupRotateHandlePointerDown={handleGroupRotatePointerDown}
+        transformPreview={transformPreview && svgResult ? transformPreview.map((point) => worldToSvgPoint(point, svgResult.viewBox)) : null}
+        onRotateHandlePointerDown={(event, sourceId, centerWorld, centerPivotWorld, cursor) => {
+          if (lockedElementIds.has(sourceId)) { event.preventDefault(); event.stopPropagation(); return; }
+          onRotateHandlePointerDown(event, sourceId, centerWorld, centerPivotWorld, cursor);
+        }}
         platform={platform}
+        pointerPosition={pointerPosition}
         contextMenuState={contextMenuState}
         commandRuntimeBindings={commandRuntime.bindings}
         contextMenuDefinition={contextMenuDefinition}
@@ -3947,7 +5400,7 @@ export const CanvasPanel = memo(function CanvasPanel({
         }}
         dragTooltip={dragTooltip}
         dragTooltipBoundary={dragTooltipBoundaryRef.current}
-        warning={warning}
+        warning={warning ?? unreadableStrokeWarning}
         copyWarningToClipboard={copyWarningToClipboard}
         onWarningBarKeyDown={onWarningBarKeyDown}
         textEditingSession={textEditingSession}
@@ -3965,7 +5418,6 @@ export const CanvasPanel = memo(function CanvasPanel({
         onTextEditTextareaPaste={handleTextEditTextareaPaste}
         onTextEditTextareaDrop={handleTextEditTextareaDrop}
         onTextEditTextareaKeyDown={handleTextEditTextareaKeyDown}
-        selectionHint={canvasSelectionHint}
         showDevPanel={false}
         snapDebugRect={snapDebugRect}
         onSnapDebugMovePointerDown={onSnapDebugMovePointerDown}
@@ -3974,6 +5426,26 @@ export const CanvasPanel = memo(function CanvasPanel({
         magnifierState={magnifierState}
         RULER_SIZE={RULER_SIZE}
       />
+      {selectionStrip ? (
+        <SelectionStrip entries={selectionStrip} bindings={commandRuntime.bindings} onCommandRun={commandRuntime.runCommand}
+          measureRef={measureSelectionControl} style={selectionPopupStyle} />
+      ) : null}
+      {freehandResultOffer ? (
+        <div ref={measureFreehandPopup} style={freehandPopupPosition} className={freehandPopupCss.popup}
+          role="dialog" aria-label="Curve refinement" onPointerDown={(event) => { event.stopPropagation(); }}>
+          <strong>Curve refinement</strong>
+          <ExactRange label="Smoothing" min={0} max={1} step={0.01} value={freehandResultOffer.smoothing}
+            onChange={(value) => { updateFreehandPreview(freehandResultOffer.toleranceUnits, value); }} />
+          <ExactRange label="Simplification" min={0.01} max={2} step={0.01} value={freehandResultOffer.toleranceUnits}
+            onChange={(value) => { updateFreehandPreview(value, freehandResultOffer.smoothing); }} />
+          <div className={freehandPopupCss.actions}>
+            <button type="button" disabled={!simplerRefinement} onClick={simplifyRefinementAgain}>Simplify again</button>
+            <button type="button" onClick={() => { applyFreehandSuggestion(); }}>Accept</button>
+            <button type="button" onClick={dismissFreehandOffer}>Cancel</button>
+            {refinementOriginalKey !== null ? <button type="button" onClick={() => { dismissFreehandOffer(); restoreOriginalStroke(refinementOriginalKey); }}>Restore original</button> : null}
+          </div>
+        </div>
+      ) : null}
       {equationModalTarget ? (
         <Suspense fallback={null}>
           <EquationModal

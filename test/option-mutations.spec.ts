@@ -20,11 +20,11 @@ describe("option mutation serialization", () => {
     expect(rewriteOptionListMutations(parseOptionListRaw("[red, -]"), mutations)).toBe("[red]");
   });
 
-  it("serializes bare draw colors only for color-like values", () => {
+  it("serializes bare draw colors only for values TikZ reads as a bare color", () => {
     const drawContext = { bareColorKey: "draw" as const };
 
     expect(serializeOptionEntry("draw", "{rgb,255:red,1;green,2;blue,3}", drawContext)).toBe(
-      "{rgb,255:red,1;green,2;blue,3}"
+      "draw={rgb,255:red,1;green,2;blue,3}"
     );
     expect(serializeOptionEntry("draw", "red!30!blue", drawContext)).toBe("red!30!blue");
     expect(serializeOptionEntry("draw", "not a color expression", drawContext)).toBe(

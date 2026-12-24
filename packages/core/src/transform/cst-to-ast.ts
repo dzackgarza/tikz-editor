@@ -31,6 +31,7 @@ export type CstToAstResult = {
   figures: TikzFigureInventoryItem[];
   activeFigureId: string | null;
   diagnostics: Diagnostic[];
+  nextStatementIndex?: number;
 };
 
 export type CstToIrResult = CstToAstResult;
@@ -40,6 +41,7 @@ export type CstToAstOptions = {
   includeContextDefinitions?: boolean;
   contextDefinitions?: Statement[];
   scannedFigures?: readonly ScannedFigure[];
+  firstStatementIndex?: number;
 };
 
 type FigureNodeEntry = {
@@ -116,6 +118,8 @@ export function fromCst(tree: Tree, source: string, opts: CstToAstOptions = {}):
     : [];
   if (opts.includeContextDefinitions) {
     activeState.nextStatementIndex = priorDefinitions.filter((statement) => !isMacroContextStatement(statement)).length;
+  } else if (opts.firstStatementIndex !== undefined) {
+    activeState.nextStatementIndex = opts.firstStatementIndex;
   }
   const activeBody = mapBodyStatements(activeSyntax.node, activeSyntax.parseSource, activeState);
   const body = [...priorDefinitions, ...activeBody];
@@ -136,7 +140,8 @@ export function fromCst(tree: Tree, source: string, opts: CstToAstOptions = {}):
     },
     figures: figureEntries.map((entry) => entry.inventory),
     activeFigureId: activeFigureEntry.id,
-    diagnostics
+    diagnostics,
+    nextStatementIndex: activeState.nextStatementIndex
   };
 }
 

@@ -1,6 +1,7 @@
 import {
   useEffect,
   useState,
+  type CSSProperties,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -14,6 +15,7 @@ import type { CanvasContextMenuDefinition } from "../../context-menu";
 import type { EditorPlatform } from "../../platform/types";
 import type { CanvasTransform, ToolMode } from "../../store/types";
 import type { ResizeRole } from "tikz-editor/edit/actions";
+import type { PointTargetMark } from "./point-target";
 import type { EditHandle } from "tikz-editor/semantic/types";
 import type { SvgDiffHints, SvgRenderModel } from "tikz-editor/svg/index";
 import type { SnapLine } from "tikz-editor/edit/snapping";
@@ -22,6 +24,7 @@ import {
   CurveControlOverlay,
   HandleOverlay,
   HitRegionLayer,
+  StrokeHighlightLayer,
   NodeAnchorOverlay,
   NodePositionLinkOverlay,
   SelectionDragLayer,
@@ -45,10 +48,12 @@ import type {
   TextSelectionOverlay,
   TextSelectionOverlayBox
 } from "./types";
-import type { SvgBounds, WorldPoint } from "../coords/types";
+import type { SvgBounds, SvgPoint, WorldPoint } from "../coords/types";
 import { fmt, worldToSvgY, type RulerTick, type VisibleRanges } from "./geometry";
 import { CanvasContextMenu } from "../CanvasContextMenu";
 import { RenderedTooltip } from "../RenderedTooltip";
+import { SnapControl } from "../SnapControl";
+import { ZoomDisplayControl } from "../ZoomDisplayControl";
 import type { CommandBindings, CommandOrigin } from "../editor-command-runtime";
 import type { GridLines } from "./useCanvasGuidesAndRulers";
 import type { GuideOrientation } from "./types";
@@ -75,6 +80,7 @@ type CanvasPanelViewProps = {
   LEFT_RULER_DRAG_SOURCE_WIDTH_PX: number;
   toolMode: ToolMode;
   viewportRef: RefObject<HTMLDivElement | null>;
+  viewReady: boolean;
   onViewportKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onViewportCopy: (event: ReactClipboardEvent<HTMLDivElement>) => void;
   onViewportCut: (event: ReactClipboardEvent<HTMLDivElement>) => void;
@@ -83,6 +89,8 @@ type CanvasPanelViewProps = {
   onViewportDrop: (event: ReactDragEvent<HTMLDivElement>) => void;
   onBackgroundClick: (event: ReactMouseEvent<HTMLDivElement | SVGSVGElement>) => void;
   onViewportPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onViewportPointerDownCapture: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onViewportClickCapture: (event: ReactMouseEvent<HTMLDivElement>) => void;
   onViewportPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
   svgResult: CanvasSnapshot["svg"];
   noActiveFigure: boolean;
@@ -98,6 +106,7 @@ type CanvasPanelViewProps = {
   onSvgPatchFallback: (reason: "replaceDefs" | "replaceAll" | "patch-failure") => void;
   repeatPreviewModel: SvgRenderModel | null;
   interactionSvgRef: RefObject<SVGSVGElement | null>;
+  onInteractionPointerDownCapture: (event: ReactPointerEvent<SVGSVGElement>) => void;
   onInteractionPointerDown: (event: ReactPointerEvent<SVGSVGElement>) => void;
   onInteractionPointerUp: (event: ReactPointerEvent<SVGSVGElement>) => void;
   onInteractionLostPointerCapture: (event: ReactPointerEvent<SVGSVGElement>) => void;
@@ -105,6 +114,7 @@ type CanvasPanelViewProps = {
   onInteractionPointerEnter: (event: ReactPointerEvent<SVGSVGElement>) => void;
   onInteractionPointerLeave: (event: ReactPointerEvent<SVGSVGElement>) => void;
   gridLines: GridLines | null;
+  gridOpacity: number;
   gridMinorStrokeWidth: number;
   gridMajorStrokeWidth: number;
   gridAxisStrokeWidth: number;
@@ -123,6 +133,7 @@ type CanvasPanelViewProps = {
   previewArrowPoints: (x1: number, y1: number, x2: number, y2: number, size: number) => string;
   hitRegions: readonly HitRegion[];
   hoveredElementId: string | null;
+  selectedElementIds: ReadonlySet<string>;
   editableTextRegionKeys: ReadonlySet<string>;
   draggableSourceIds: ReadonlySet<string>;
   hitRegionCursorByTargetId?: ReadonlyMap<string, string>;
@@ -132,6 +143,8 @@ type CanvasPanelViewProps = {
   onHoverChange: (id: string | null) => void;
   nodePositionLinks: readonly NodePositionLinkDisplay[];
   marqueeBounds: SvgBounds | null;
+  marqueeShape: "freehand" | "ellipse" | "rectangle";
+  marqueePoints: SvgPoint[];
   selectionBoxes: readonly SelectionBoxDisplay[];
   adornmentHighlightBoxes: readonly AdornmentHighlightBox[];
   selectedAdornmentConnectors: readonly AdornmentConnectorDisplay[];
@@ -147,6 +160,12 @@ type CanvasPanelViewProps = {
   onNodeAnchorHoverChange?: (targetId: string | null) => void;
   nodePositionTargetTooltip: { content: string; anchor: { x: number; y: number } } | null;
   handleHalfSize: number;
+  freehandRawPoints: readonly SvgPoint[];
+  pointTargetMark: (PointTargetMark & { point: SvgPoint }) | null;
+  freehandFitPoints: readonly SvgPoint[];
+  hoveredHandleId: string | null;
+  onHandleHover: (handleId: string | null) => void;
+  selectedNodeHandleIds: ReadonlySet<string>;
   handleDisplays: readonly HandleDisplay[];
   onHandlePointerDown: (event: ReactPointerEvent<SVGElement>, handle: EditHandle) => void;
   onResizeHandlePointerDown: (event: ReactPointerEvent<SVGElement>, sourceId: string, role: ResizeRole, cursor: string) => void;
@@ -157,7 +176,12 @@ type CanvasPanelViewProps = {
     centerPivotWorld: WorldPoint,
     cursor: string
   ) => void;
+  onGroupScaleHandlePointerDown: (event: ReactPointerEvent<SVGElement>, cornerWorld: WorldPoint, pivotWorld: WorldPoint) => void;
+  onShearHandlePointerDown: (event: ReactPointerEvent<SVGElement>, display: Extract<HandleDisplay, { kind: "shear" }>) => void;
+  onGroupRotateHandlePointerDown: (event: ReactPointerEvent<SVGElement>, centerWorld: WorldPoint) => void;
+  transformPreview: SvgPoint[] | null;
   platform: EditorPlatform;
+  pointerPosition: string;
   contextMenuState: CanvasContextMenuState | null;
   commandRuntimeBindings: CommandBindings;
   contextMenuDefinition: CanvasContextMenuDefinition;
@@ -183,7 +207,6 @@ type CanvasPanelViewProps = {
   onTextEditTextareaPaste: (event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
   onTextEditTextareaDrop: (event: ReactDragEvent<HTMLTextAreaElement>) => void;
   onTextEditTextareaKeyDown: (event: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
-  selectionHint: string | null;
   showDevPanel: boolean;
   snapDebugRect: { left: number; top: number; width: number; height: number };
   onSnapDebugMovePointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -206,6 +229,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     LEFT_RULER_DRAG_SOURCE_WIDTH_PX,
     toolMode,
     viewportRef,
+    viewReady,
     onViewportKeyDown,
     onViewportCopy,
     onViewportCut,
@@ -214,6 +238,8 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     onViewportDrop,
     onBackgroundClick,
     onViewportPointerDown,
+    onViewportPointerDownCapture,
+    onViewportClickCapture,
     onViewportPointerUp,
     svgResult,
     noActiveFigure,
@@ -230,12 +256,14 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     repeatPreviewModel,
     interactionSvgRef,
     onInteractionPointerDown,
+    onInteractionPointerDownCapture,
     onInteractionPointerUp,
     onInteractionLostPointerCapture,
     onInteractionPointerMove,
     onInteractionPointerEnter,
     onInteractionPointerLeave,
     gridLines,
+    gridOpacity,
     gridMinorStrokeWidth,
     gridMajorStrokeWidth,
     gridAxisStrokeWidth,
@@ -254,6 +282,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     previewArrowPoints,
     hitRegions,
     hoveredElementId,
+    selectedElementIds,
     editableTextRegionKeys,
     draggableSourceIds,
     hitRegionCursorByTargetId,
@@ -263,6 +292,8 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     onHoverChange,
     nodePositionLinks,
     marqueeBounds,
+    marqueeShape,
+    marqueePoints,
     selectionBoxes,
     adornmentHighlightBoxes,
     selectedAdornmentConnectors,
@@ -279,10 +310,21 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     nodePositionTargetTooltip,
     handleHalfSize,
     handleDisplays,
+    selectedNodeHandleIds,
+    hoveredHandleId,
+    freehandRawPoints,
+    pointTargetMark,
+    freehandFitPoints,
+    onHandleHover,
     onHandlePointerDown,
     onResizeHandlePointerDown,
     onRotateHandlePointerDown,
+    onGroupScaleHandlePointerDown,
+    onShearHandlePointerDown,
+    onGroupRotateHandlePointerDown,
+    transformPreview,
     platform,
+    pointerPosition,
     contextMenuState,
     commandRuntimeBindings,
     contextMenuDefinition,
@@ -307,7 +349,6 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     onTextEditTextareaPaste,
     onTextEditTextareaDrop,
     onTextEditTextareaKeyDown,
-    selectionHint,
     showDevPanel,
     snapDebugRect,
     onSnapDebugMovePointerDown,
@@ -383,10 +424,10 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
   return (
     <div className={css.panel}>
       <div className={[css.canvasGrid, showRulers ? "" : css.canvasGridNoRulers].filter(Boolean).join(" ")}>
-        {showRulers ? <div className={css.rulerCorner} data-select="chrome">cm</div> : null}
+        {showRulers ? <div className={css.rulerCorner} data-select="chrome" /> : null}
 
         {showRulers ? (
-          <div className={css.topRulerSlot} data-select="chrome">
+          <div className={css.topRulerSlot} data-select="chrome" title="cm">
             <svg
               ref={topRulerRef}
               className={css.topRuler}
@@ -419,7 +460,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
         ) : null}
 
         {showRulers ? (
-          <div className={css.leftRulerSlot} data-select="chrome">
+          <div className={css.leftRulerSlot} data-select="chrome" title="cm">
             <svg
               ref={leftRulerRef}
               className={css.leftRuler}
@@ -463,6 +504,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
           className={[css.viewport, viewportCursorClass].filter(Boolean).join(" ")}
           ref={viewportRef}
           data-canvas-viewport="true"
+          data-canvas-view={viewReady ? "ready" : "pending"}
           data-testid="canvas-viewport"
           tabIndex={0}
           onKeyDown={onViewportKeyDown}
@@ -472,7 +514,9 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
           onDragOver={onViewportDragOver}
           onDrop={onViewportDrop}
           onClick={onBackgroundClick}
+          onClickCapture={onViewportClickCapture}
           onPointerDown={onViewportPointerDown}
+          onPointerDownCapture={onViewportPointerDownCapture}
           onPointerUp={onViewportPointerUp}
           onContextMenu={(event) => {
             if (event.defaultPrevented) {
@@ -499,8 +543,9 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
               style={{
                 width: svgResult.viewBox.width * canvasTransform.scale,
                 height: svgResult.viewBox.height * canvasTransform.scale,
-                transform: `translate(${canvasTransform.translateX}px, ${canvasTransform.translateY}px)`
-              }}
+                transform: `translate(${canvasTransform.translateX}px, ${canvasTransform.translateY}px)`,
+                "--canvas-pixel": `${1 / canvasTransform.scale}px`
+              } as CSSProperties}
             >
               <CanvasSVGLayer
                 model={svgModel}
@@ -511,6 +556,17 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                 onFallback={onSvgPatchFallback}
                 hostRef={svgLayerHostRef}
               />
+              {showDocumentBounds && snapshot.svg ? <div
+                className={css.outputWindow}
+                data-testid="canvas-output-window"
+                aria-hidden="true"
+                style={{
+                  left: (snapshot.svg.viewBox.x - svgResult.viewBox.x) * canvasTransform.scale,
+                  top: (snapshot.svg.viewBox.y - svgResult.viewBox.y) * canvasTransform.scale,
+                  width: snapshot.svg.viewBox.width * canvasTransform.scale,
+                  height: snapshot.svg.viewBox.height * canvasTransform.scale
+                }}
+              /> : null}
 
               {repeatPreviewModel ? (
                 <svg
@@ -534,6 +590,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                 viewBox={`${svgResult.viewBox.x} ${svgResult.viewBox.y} ${svgResult.viewBox.width} ${svgResult.viewBox.height}`}
                 onClick={onBackgroundClick}
                 onPointerDown={onInteractionPointerDown}
+                onPointerDownCapture={onInteractionPointerDownCapture}
                 onPointerUp={onInteractionPointerUp}
                 onPointerCancel={onInteractionPointerUp}
                 onLostPointerCapture={onInteractionLostPointerCapture}
@@ -543,7 +600,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                 onContextMenu={onCanvasContextMenu}
               >
                 {gridLines && (
-                  <g className={css.gridOverlay}>
+                  <g className={css.gridOverlay} transform={gridLines.transform} style={{ opacity: gridOpacity / 100 }}>
                     {gridLines.verticalMinor.map((x: number) => (
                       <line
                         key={`v-min-${x}`}
@@ -569,8 +626,8 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                     {gridLines.horizontalMinor.map((y: number) => (
                       <line
                         key={`h-min-${y}`}
-                        x1={visibleRanges?.worldMinX ?? svgResult.viewBox.x}
-                        x2={visibleRanges?.worldMaxX ?? (svgResult.viewBox.x + svgResult.viewBox.width)}
+                        x1={gridLines.xMin}
+                        x2={gridLines.xMax}
                         y1={y}
                         y2={y}
                         className={css.gridMinor}
@@ -580,14 +637,27 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                     {gridLines.horizontalMajor.map((y: number) => (
                       <line
                         key={`h-maj-${y}`}
-                        x1={visibleRanges?.worldMinX ?? svgResult.viewBox.x}
-                        x2={visibleRanges?.worldMaxX ?? (svgResult.viewBox.x + svgResult.viewBox.width)}
+                        x1={gridLines.xMin}
+                        x2={gridLines.xMax}
                         y1={y}
                         y2={y}
                         className={css.gridMajor}
                         strokeWidth={gridMajorStrokeWidth}
                       />
                     ))}
+                  </g>
+                )}
+                {gridLines && (
+                  <g transform={gridLines.transform}>
+                    {gridLines.verticalAxisX != null && (
+                      <text x={8 / canvasTransform.scale} y={gridLines.yMin + 20 / canvasTransform.scale} fontSize={12 / canvasTransform.scale} className={css.gridAxisLabel}>y</text>
+                    )}
+                    {gridLines.horizontalAxisY != null && (
+                      <text x={(gridLines.xMax) - 18 / canvasTransform.scale} y={gridLines.horizontalAxisY - 8 / canvasTransform.scale} fontSize={12 / canvasTransform.scale} className={css.gridAxisLabel}>x</text>
+                    )}
+                    {gridLines.verticalAxisX != null && gridLines.horizontalAxisY != null && (
+                      <text x={6 / canvasTransform.scale} y={gridLines.horizontalAxisY + 15 / canvasTransform.scale} fontSize={11 / canvasTransform.scale} className={css.gridAxisLabel}>(0,0)</text>
+                    )}
                     {gridLines.verticalAxisX != null && (
                       <line
                         key="v-axis-0"
@@ -602,8 +672,8 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                     {gridLines.horizontalAxisY != null && (
                       <line
                         key="h-axis-0"
-                        x1={visibleRanges?.worldMinX ?? svgResult.viewBox.x}
-                        x2={visibleRanges?.worldMaxX ?? (svgResult.viewBox.x + svgResult.viewBox.width)}
+                        x1={gridLines.xMin}
+                        x2={gridLines.xMax}
                         y1={gridLines.horizontalAxisY}
                         y2={gridLines.horizontalAxisY}
                         className={css.gridAxis}
@@ -681,7 +751,24 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                   previewArrowPoints={previewArrowPoints}
                 />
 
-                <HitRegionLayer
+                {pointTargetMark ? <g pointerEvents="none" data-point-target={pointTargetMark.state}>
+                  <circle cx={pointTargetMark.point.x} cy={pointTargetMark.point.y} r={11 / canvasTransform.scale} fill="none" stroke="var(--accent)"
+                    strokeOpacity={pointTargetMark.state === "attach" ? 0.55 : 1} strokeWidth={2 / canvasTransform.scale} />
+                  {pointTargetMark.state === "hold" ? <circle cx={pointTargetMark.point.x} cy={pointTargetMark.point.y} r={11 / canvasTransform.scale} fill="none"
+                    stroke="var(--accent)" strokeWidth={4 / canvasTransform.scale} pathLength={1} className={css.pointHoldRing}
+                    style={{ animationDuration: `${pointTargetMark.holdMs}ms` }} /> : null}
+                  {pointTargetMark.state === "move" ? <circle cx={pointTargetMark.point.x} cy={pointTargetMark.point.y} r={5 / canvasTransform.scale} fill="var(--accent)" /> : null}
+                </g> : null}
+                <g pointerEvents="none" aria-label="Original freehand sample points" data-testid="freehand-raw-samples">
+                  {freehandRawPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={1.75 / canvasTransform.scale} fill="var(--text-dim)" />)}
+                </g>
+                <g pointerEvents="none" aria-label="Fitted freehand anchors" data-testid="freehand-fitted-anchors">
+                  {freehandFitPoints.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={4 / canvasTransform.scale} fill="var(--bg-pane)" stroke="var(--accent)" strokeWidth={1.5 / canvasTransform.scale} />)}
+                </g>
+
+                <StrokeHighlightLayer hitRegions={hitRegions} selectedIds={selectedElementIds} hoveredId={hoveredElementId} />
+
+                <g pointerEvents={toolMode === "lasso" ? "none" : undefined}><HitRegionLayer
                   hitRegions={hitRegions}
                   hoveredElementId={hoveredElementId}
                   toolMode={toolMode}
@@ -692,7 +779,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                   onElementContextMenu={onElementContextMenu}
                   onElementDoubleClick={onElementDoubleClick}
                   onHoverChange={onHoverChange}
-                />
+                /></g>
 
                 <NodePositionLinkOverlay
                   links={nodePositionLinks}
@@ -701,6 +788,8 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
 
                 <SelectionOverlay
                   marqueeBounds={marqueeBounds}
+                  marqueeShape={marqueeShape}
+                  marqueePoints={marqueePoints}
                   selectionBoxes={selectionBoxes}
                   adornmentHighlightBoxes={adornmentHighlightBoxes}
                   adornmentConnectors={selectedAdornmentConnectors}
@@ -753,9 +842,17 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                   }
                 />
 
+                {transformPreview && (
+                  <polygon className={css.transformPreview} data-testid="canvas-transform-preview"
+                    points={transformPreview.map((point) => `${fmt(point.x)},${fmt(point.y)}`).join(" ")} strokeWidth={selectionStrokeWidth} />
+                )}
+
                 {toolMode === "select" && (
                   <HandleOverlay
                     handleDisplays={handleDisplays}
+                    selectedNodeHandleIds={selectedNodeHandleIds}
+                    hoveredHandleId={hoveredHandleId}
+                    onHandleHover={onHandleHover}
                     handleHalfSize={handleHalfSize}
                     handleStrokeWidth={handleStrokeWidth}
                     onHandlePointerDown={onHandlePointerDown}
@@ -763,6 +860,9 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                     onElementContextMenu={onElementContextMenu}
                     onResizeHandlePointerDown={onResizeHandlePointerDown}
                     onRotateHandlePointerDown={onRotateHandlePointerDown}
+                    onGroupScaleHandlePointerDown={onGroupScaleHandlePointerDown}
+                    onShearHandlePointerDown={onShearHandlePointerDown}
+                    onGroupRotateHandlePointerDown={onGroupRotateHandlePointerDown}
                   />
                 )}
               </svg>
@@ -992,11 +1092,6 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
               </div>
             </RenderedTooltip>
           )}
-          {selectionHint && !warning ? (
-            <div className={css.selectionHint} data-testid="canvas-selection-hint" data-select="text">
-              {selectionHint}
-            </div>
-          ) : null}
           {showDevPanel && (
             <div
               className={css.snapDebugOverlay}
@@ -1025,6 +1120,18 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
             </div>
           )}
         </div>
+        {}
+        {platform.id === "zettlr-embed" ? <>
+          <div className={[css.canvasCorner, css.canvasCornerStart].join(" ")} data-canvas-corner>
+            <SnapControl triggerClassName={css.cornerButton} activeClassName={css.cornerButtonActive} />
+          </div>
+          <div className={[css.canvasCorner, css.canvasCornerEnd].join(" ")} data-canvas-corner>
+            <ZoomDisplayControl triggerClassName={css.cornerButton} />
+          </div>
+        </> : null}
+      </div>
+      <div className={css.statusLine} role="status" aria-label="Pointer position">
+        {pointerPosition}
       </div>
     </div>
   );

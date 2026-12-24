@@ -49,6 +49,7 @@ export type MultiInspectorNumberProperty = {
   minExclusive?: number;
   max?: number;
   unit?: string;
+  ptPerUnit?: number;
   defaultValue?: number;
   clearKeys?: string[];
   writes: SetPropertyWriteTarget[];
@@ -438,7 +439,6 @@ export const OPTIONAL_MULTI_PROPERTY_IDS = new Set([
   "rounded-corners"
 ]);
 export const FILL_ADVANCED_PROPERTY_IDS = new Set([
-  "fill-mode",
   "fill-shading",
   "fill-pattern",
   "fill-axis-top-color",
@@ -799,6 +799,7 @@ export function buildMultiInspectorProperty(properties: InspectorProperty[]): Mu
         ? Math.min(...numberProperties.map((property) => property.max as number))
         : undefined,
       unit: base.unit,
+      ptPerUnit: base.ptPerUnit,
       defaultValue: consensusDefaultValue(numberProperties),
       clearKeys,
       writes,
@@ -1920,7 +1921,6 @@ export function ArrowTipPreview({
         <g transform={`translate(${tipX} ${y}) scale(${directionScale * tipScale} ${-tipScale})`}>
           {previewPaths.map((path, index) => (
             <path
-              // preview path order is deterministic from core arrow shape generation
               key={`${preset}:${index}`}
               d={path.d}
               stroke={path.stroke}

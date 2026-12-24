@@ -1,4 +1,3 @@
-/** @vitest-environment jsdom */
 
 import React from "react";
 import { act } from "react";
@@ -47,8 +46,8 @@ export function seedStylesPanelState(source: string, selectedSourceIds: string[]
         activeFigureId,
         snapshot,
         selectedElementIds: selected,
-        history: [],
-        historyIndex: -1,
+        lastStep: null,
+        historyStep: 0,
         lastEditPatches: null,
         lastEditPatchBaseRevision: null,
         lastEditChangedSourceIds: null,

@@ -1,0 +1,4 @@
+.rules { display: grid; gap: 6px; width: 250px; max-width: calc(100vw - 40px); }
+.rule { display: grid; justify-items: start; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-pane); color: var(--text); font: inherit; font-weight: 600; text-align: left; }
+.rule[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #fff; }
+.rule:disabled { opacity: 0.5; }

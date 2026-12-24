@@ -137,6 +137,12 @@ const TOOL_COPY: Record<ToolPreviewMode, { name?: string; description: ReactNode
   select: {
     description: "Move, resize, and rotate objects, edit paths, and multi-select to edit multiple elements at once."
   },
+  lasso: {
+    description: "Draw a loop around objects to select them."
+  },
+  erase: {
+    description: "Erase strokes."
+  },
   magnify: {
     description: <>A virtual magnifying glass to look at details in the figure, similar to <a href='https://www.texstudio.org/'>TeXstudio</a>.</>
   },
@@ -176,6 +182,15 @@ const TOOL_COPY: Record<ToolPreviewMode, { name?: string; description: ReactNode
   },
   addCircle: {
     description: "Draw a circle path."
+  },
+  addPoint: {
+    description: "Place a filled point."
+  },
+  addImage: {
+    description: "Place an image file in a TikZ node."
+  },
+  addArc: {
+    description: "Draw an arc from a center, start point, and end point."
   },
   addBucket: {
     description: "Apply a fill color to an existing closed region."
@@ -235,8 +250,8 @@ const FEATURE_GROUPS = [
     title: "Panels",
     icon: RiSideBarLine,
     items: [
-      "Inspect and edit stroke, fill, arrows, text, transforms, shapes, and styling in the Inspector.",
-      "Manage object visibility, grouping, renaming, and layer order in the Objects panel.",
+      "Inspect and edit stroke, fill, arrows, text, transforms, shapes, and styling in Properties.",
+      "Manage object visibility, grouping, renaming, and layer order in the Layers panel.",
       "Edit TikZ styles in the Styles panel, similar to CSS editing in browser devtools."
     ]
   },
@@ -386,7 +401,6 @@ function useDesktopDownloadSelection(): DesktopDownloadSelection {
         return next.platform === current.platform && next.macArch === current.macArch ? current : next;
       });
     }).catch(() => {
-      // User-agent high entropy values are only a hint; the default macOS choice is still valid.
     });
   }, []);
 

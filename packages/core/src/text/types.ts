@@ -47,6 +47,13 @@ export type NodeTextRenderInfo =
       mode: "plain";
     }
   | {
+      mode: "image";
+      fileName: string;
+      widthPt: number;
+      heightPt: number;
+      angleDeg: number;
+    }
+  | {
       mode: "mathjax";
       cacheKey: string;
       paragraphId: string | null;
@@ -59,9 +66,5 @@ export type NodeTextEngine = {
   validate(text: string): NodeTextValidationIssue | null;
   measure(request: NodeTextMeasureRequest): NodeTextMetrics | null;
   renderFromCache(cacheKey: string): NodeTextRenderPayload | null;
-  /**
-   * Resolve pending async renders and return the cache keys that became available
-   * during this flush. Returns an empty list when nothing changed.
-   */
   flushPending?(): Promise<readonly string[]>;
 };

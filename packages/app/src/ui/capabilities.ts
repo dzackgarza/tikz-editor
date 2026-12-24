@@ -26,6 +26,8 @@ const TOOL_CHECKS: Record<ToolMode, readonly CapabilityCheck[]> = {
   select: [
     { feature: "path_statement", layers: ["parser", "semantic", "svg", "edit"], label: "selection/move pipeline" }
   ],
+  lasso: [],
+  erase: [],
   magnify: [],
   addBucket: [
     { feature: "options_structured", layers: ["edit"], label: "fill option editing" }
@@ -34,6 +36,10 @@ const TOOL_CHECKS: Record<ToolMode, readonly CapabilityCheck[]> = {
     { feature: "path_statement", layers: ["parser", "semantic", "svg"], label: "node statement pipeline" },
     { feature: "svg_text", layers: ["semantic", "svg"], label: "text node rendering" }
   ],
+  addPoint: [
+    { feature: "shape_circle", layers: ["parser", "semantic", "svg"], label: "point rendering" }
+  ],
+  addImage: [],
   addMatrix: [
     { feature: "matrix_node", layers: ["parser", "semantic", "svg", "edit"], label: "matrix of nodes pipeline" }
   ],
@@ -95,6 +101,9 @@ const TOOL_CHECKS: Record<ToolMode, readonly CapabilityCheck[]> = {
   ],
   addCircle: [
     { feature: "shape_circle", layers: ["parser", "semantic", "svg"], label: "circle shape rendering" }
+  ],
+  addArc: [
+    { feature: "keyword_arc", layers: ["parser", "semantic", "svg"], label: "arc path rendering" }
   ]
 };
 

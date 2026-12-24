@@ -109,6 +109,7 @@ export type InspectorProperty =
       minExclusive?: number;
       max?: number;
       unit?: string;
+      ptPerUnit?: number;
       defaultValue?: number;
       clearKeys?: string[];
       write?: SetPropertyWriteTarget;

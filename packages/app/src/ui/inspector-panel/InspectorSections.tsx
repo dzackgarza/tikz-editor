@@ -38,9 +38,6 @@ export function InspectorSingleSection(props: {
     rightProvenance: InspectorPropertyProvenance | null
   ) => JSX.Element;
   renderProperty: (property: InspectorProperty) => JSX.Element;
-  onEnableGradientFillSingle: () => void;
-  onEnablePatternFillSingle: () => void;
-  fillModeSingleCanWrite: boolean;
 }) {
   const {
     section,
@@ -54,9 +51,6 @@ export function InspectorSingleSection(props: {
     renderSingleNumberPair,
     renderSingleLengthPair,
     renderProperty,
-    onEnableGradientFillSingle,
-    onEnablePatternFillSingle,
-    fillModeSingleCanWrite
   } = props;
 
   const strokeMoreOptionsProperties =
@@ -79,10 +73,6 @@ export function InspectorSingleSection(props: {
     section.id === "fill"
       ? section.properties.filter((property) => isFillAdvancedPropertyId(property.id))
       : [];
-  const fillModeProperty =
-    section.id === "fill"
-      ? section.properties.find((property): property is Extract<InspectorProperty, { kind: "fillMode" }> => property.kind === "fillMode")
-      : undefined;
   const forceShowFillAdvancedOptions = fillAdvancedProperties.some((property) =>
     shouldAutoShowFillAdvancedOptions(property)
   );
@@ -94,7 +84,6 @@ export function InspectorSingleSection(props: {
         ? section.properties.filter((property) => {
             if (!showFillMoreOptions && isFillMoreOptionsPropertyId(property.id)) return false;
             if (!showFillAdvancedOptions && isFillAdvancedPropertyId(property.id)) return false;
-            if (showFillAdvancedOptions && property.id === "fill-color") return false;
             return true;
           })
         : section.properties;
@@ -148,9 +137,10 @@ export function InspectorSingleSection(props: {
           <button
             type="button"
             className={css.moreOptionsToggle}
+            aria-expanded={showStrokeMoreOptions}
             onClick={() => { setStrokeMoreOptionsOpen((current) => !current); }}
           >
-            {showStrokeMoreOptions ? "fewer options.." : "more options.."}
+            {showStrokeMoreOptions ? "Fewer options" : "More options"}
           </button>
         ) : null}
         {section.id === "fill" &&
@@ -159,45 +149,11 @@ export function InspectorSingleSection(props: {
           <button
             type="button"
             className={css.moreOptionsToggle}
+            aria-expanded={showFillMoreOptions}
             onClick={() => { setFillMoreOptionsOpen((current) => !current); }}
           >
-            {showFillMoreOptions ? "fewer options.." : "more options.."}
+            {showFillMoreOptions ? "Fewer options" : "More options"}
           </button>
-        ) : null}
-        {section.id === "fill" &&
-        fillAdvancedProperties.length > 0 &&
-        !showFillAdvancedOptions &&
-        fillModeProperty ? (
-          <div className={css.fillQuickActions}>
-            <button
-              type="button"
-              className={css.moreOptionsToggle}
-              disabled={!fillModeSingleCanWrite}
-              onClick={() => {
-                if (!fillModeSingleCanWrite) {
-                  return;
-                }
-                setFillAdvancedOptionsOpen(true);
-                onEnableGradientFillSingle();
-              }}
-            >
-              + gradient
-            </button>
-            <button
-              type="button"
-              className={css.moreOptionsToggle}
-              disabled={!fillModeSingleCanWrite}
-              onClick={() => {
-                if (!fillModeSingleCanWrite) {
-                  return;
-                }
-                setFillAdvancedOptionsOpen(true);
-                onEnablePatternFillSingle();
-              }}
-            >
-              + pattern
-            </button>
-          </div>
         ) : null}
       </SidePanel.SectionBody>
     </SidePanel.Section>
@@ -226,9 +182,6 @@ export function InspectorMultiSection(props: {
     rightProvenance: InspectorPropertyProvenance | null
   ) => JSX.Element;
   renderMultiProperty: (property: MultiInspectorProperty) => JSX.Element | null;
-  onEnableGradientFillMulti: () => void;
-  onEnablePatternFillMulti: () => void;
-  fillModeMultiCanWrite: boolean;
 }) {
   const {
     section,
@@ -242,9 +195,6 @@ export function InspectorMultiSection(props: {
     renderMultiNumberPair,
     renderMultiLengthPair,
     renderMultiProperty,
-    onEnableGradientFillMulti,
-    onEnablePatternFillMulti,
-    fillModeMultiCanWrite
   } = props;
 
   const strokeMoreOptionsProperties =
@@ -267,10 +217,6 @@ export function InspectorMultiSection(props: {
     section.id === "fill"
       ? section.properties.filter((property) => isFillAdvancedPropertyId(property.id))
       : [];
-  const fillModeProperty =
-    section.id === "fill"
-      ? section.properties.find((property): property is Extract<MultiInspectorProperty, { kind: "fillMode" }> => property.kind === "fillMode")
-      : undefined;
   const forceShowFillAdvancedOptions = fillAdvancedProperties.some((property) =>
     shouldAutoShowFillAdvancedOptions(property)
   );
@@ -282,7 +228,6 @@ export function InspectorMultiSection(props: {
         ? section.properties.filter((property) => {
             if (!showFillMoreOptions && isFillMoreOptionsPropertyId(property.id)) return false;
             if (!showFillAdvancedOptions && isFillAdvancedPropertyId(property.id)) return false;
-            if (showFillAdvancedOptions && property.id === "fill-color") return false;
             return true;
           })
         : section.properties;
@@ -336,9 +281,10 @@ export function InspectorMultiSection(props: {
           <button
             type="button"
             className={css.moreOptionsToggle}
+            aria-expanded={showStrokeMoreOptions}
             onClick={() => { setStrokeMoreOptionsOpen((current) => !current); }}
           >
-            {showStrokeMoreOptions ? "fewer options.." : "more options.."}
+            {showStrokeMoreOptions ? "Fewer options" : "More options"}
           </button>
         ) : null}
         {section.id === "fill" &&
@@ -347,45 +293,11 @@ export function InspectorMultiSection(props: {
           <button
             type="button"
             className={css.moreOptionsToggle}
+            aria-expanded={showFillMoreOptions}
             onClick={() => { setFillMoreOptionsOpen((current) => !current); }}
           >
-            {showFillMoreOptions ? "fewer options.." : "more options.."}
+            {showFillMoreOptions ? "Fewer options" : "More options"}
           </button>
-        ) : null}
-        {section.id === "fill" &&
-        fillAdvancedProperties.length > 0 &&
-        !showFillAdvancedOptions &&
-        fillModeProperty ? (
-          <div className={css.fillQuickActions}>
-            <button
-              type="button"
-              className={css.moreOptionsToggle}
-              disabled={!fillModeMultiCanWrite}
-              onClick={() => {
-                if (!fillModeMultiCanWrite) {
-                  return;
-                }
-                setFillAdvancedOptionsOpen(true);
-                onEnableGradientFillMulti();
-              }}
-            >
-              + gradient
-            </button>
-            <button
-              type="button"
-              className={css.moreOptionsToggle}
-              disabled={!fillModeMultiCanWrite}
-              onClick={() => {
-                if (!fillModeMultiCanWrite) {
-                  return;
-                }
-                setFillAdvancedOptionsOpen(true);
-                onEnablePatternFillMulti();
-              }}
-            >
-              + pattern
-            </button>
-          </div>
         ) : null}
       </SidePanel.SectionBody>
     </SidePanel.Section>

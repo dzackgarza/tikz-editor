@@ -1,22 +1,50 @@
+import type { ShortcutOverrides } from "./keybindings";
 import { create } from "zustand";
 import type { AppSettings } from "./types";
-import { DEFAULT_SETTINGS } from "./types";
+import { activePalette } from "./types";
 import { loadSettings, saveSettings } from "./storage";
 
 type SettingsStore = {
   settings: AppSettings;
+  setKeybindings: (keybindings: ShortcutOverrides) => void;
+  resetKeybindings: () => void;
   updateGeneralSettings: (patch: Partial<AppSettings["general"]>) => void;
   updateEditorSettings: (patch: Partial<AppSettings["editor"]>) => void;
   updateCanvasSettings: (patch: Partial<AppSettings["canvas"]>) => void;
-  updateColorPickerSettings: (patch: Partial<AppSettings["colorPicker"]>) => void;
-  updateRenderingSettings: (patch: Partial<AppSettings["rendering"]>) => void;
-  resetGeneralSettings: () => void;
-  resetEditorSettings: () => void;
-  resetCanvasSettings: () => void;
+  setActivePalette: (colors: string[]) => void;
+  createColorCollection: () => void;
+  renameColorCollection: (id: string, name: string) => void;
+  selectColorCollection: (id: string) => void;
+  deleteColorCollection: (id: string) => void;
+  updateToolbarSettings: (patch: Partial<AppSettings["toolbar"]>) => void;
 };
+
+type SetSettings = (update: (state: SettingsStore) => Partial<SettingsStore>) => void;
+
+function updateColorPicker(set: SetSettings, change: (colorPicker: AppSettings["colorPicker"]) => AppSettings["colorPicker"]): void {
+  set((state) => {
+    const next: AppSettings = { ...state.settings, colorPicker: change(state.settings.colorPicker) };
+    saveSettings(next);
+    return { settings: next };
+  });
+}
 
 export const useSettingsStore = create<SettingsStore>((set) => ({
   settings: loadSettings(),
+  setKeybindings: (keybindings) => {
+    set((state) => {
+      const next = { ...state.settings, keybindings };
+      saveSettings(next);
+      return { settings: next };
+    });
+  },
+  resetKeybindings: () => {
+    set((state) => {
+      const next = { ...state.settings, keybindings: {} };
+      saveSettings(next);
+      return { settings: next };
+    });
+  },
   updateGeneralSettings: (patch) => {
     set((state) => {
       const next: AppSettings = {
@@ -47,55 +75,54 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       return { settings: next };
     });
   },
-  updateColorPickerSettings: (patch) => {
-    set((state) => {
-      const next: AppSettings = {
-        ...state.settings,
-        colorPicker: { ...state.settings.colorPicker, ...patch }
-      };
-      saveSettings(next);
-      return { settings: next };
+  setActivePalette: (colors) => {
+    updateColorPicker(set, (colorPicker) => ({
+      ...colorPicker,
+      collections: colorPicker.collections.map((entry) => entry.id === colorPicker.activeCollectionId ? { ...entry, colors } : entry)
+    }));
+  },
+  createColorCollection: () => {
+    updateColorPicker(set, (colorPicker) => {
+      const id = `collection-${Date.now()}`;
+      const collection = { id, name: `Collection ${colorPicker.collections.length + 1}`, colors: [...activePalette(colorPicker)] };
+      return { ...colorPicker, collections: [...colorPicker.collections, collection], activeCollectionId: id };
     });
   },
-  updateRenderingSettings: (patch) => {
-    set((state) => {
-      const next: AppSettings = {
-        ...state.settings,
-        rendering: { ...state.settings.rendering, ...patch }
-      };
-      saveSettings(next);
-      return { settings: next };
+  renameColorCollection: (id, name) => {
+    updateColorPicker(set, (colorPicker) => ({
+      ...colorPicker,
+      collections: colorPicker.collections.map((entry) => entry.id === id ? { ...entry, name } : entry)
+    }));
+  },
+  selectColorCollection: (id) => {
+    updateColorPicker(set, (colorPicker) => {
+      if (!colorPicker.collections.some((entry) => entry.id === id)) throw new Error(`No colour collection ${id}.`);
+      return { ...colorPicker, activeCollectionId: id };
     });
   },
-  resetGeneralSettings: () => {
-    set((state) => {
-      const next: AppSettings = {
-        ...state.settings,
-        general: { ...DEFAULT_SETTINGS.general },
-        colorPicker: { ...DEFAULT_SETTINGS.colorPicker }
-      };
-      saveSettings(next);
-      return { settings: next };
+  deleteColorCollection: (id) => {
+    updateColorPicker(set, (colorPicker) => {
+      if (colorPicker.collections.length === 1) throw new Error("The last colour collection cannot be deleted.");
+      const collections = colorPicker.collections.filter((entry) => entry.id !== id);
+      return { ...colorPicker, collections, activeCollectionId: colorPicker.activeCollectionId === id ? collections[0].id : colorPicker.activeCollectionId };
     });
   },
-  resetEditorSettings: () => {
+  updateToolbarSettings: (patch) => {
     set((state) => {
       const next: AppSettings = {
         ...state.settings,
-        editor: { ...DEFAULT_SETTINGS.editor }
-      };
-      saveSettings(next);
-      return { settings: next };
-    });
-  },
-  resetCanvasSettings: () => {
-    set((state) => {
-      const next: AppSettings = {
-        ...state.settings,
-        canvas: { ...DEFAULT_SETTINGS.canvas }
+        toolbar: { ...state.settings.toolbar, ...patch }
       };
       saveSettings(next);
       return { settings: next };
     });
   }
 }));
+
+export function reloadEditorSettings(): void {
+  useSettingsStore.setState({ settings: loadSettings() });
+}
+
+export function getEditorSettings(): AppSettings {
+  return useSettingsStore.getState().settings;
+}

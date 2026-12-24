@@ -7,18 +7,13 @@ import type {
   AxisSnapBuckets,
   PointSnapCandidate,
   SelectionSnapPoint,
+  SnapEdge,
   SnapLine,
   SnapPoint,
   SnapPointRole
 } from "./types.js";
 import { SNAP_EPSILON } from "./geometry.js";
 
-/**
- * When several references fall within the snap threshold, prefer the visually
- * nearest cluster of references over a distant element that wins on raw offset
- * by a hair. Candidates whose distance jumps by more than this (screen px,
- * converted to world by the caller) past the previous one are discarded.
- */
 export const SNAP_CLUSTER_BREAK_PX = 200;
 
 type RawPointCandidate = {
@@ -27,6 +22,7 @@ type RawPointCandidate = {
   offset: number;
   absOffset: number;
   visualDistance: number;
+  edge: SnapEdge;
   role?: SnapPointRole;
   sourceId?: string;
 };
@@ -36,15 +32,13 @@ export function collectPointSnaps({
   referencePoints,
   minOffset,
   nearest,
-  kind,
   enabledAxis,
   clusterBreakWorld
 }: {
   selectionPoints: readonly SelectionSnapPoint[];
-  referencePoints: readonly (SnapPoint | WorldPoint)[];
+  referencePoints: readonly SnapPoint[];
   minOffset: AxisMinOffset;
   nearest: AxisSnapBuckets;
-  kind: "point" | "grid";
   enabledAxis?: Axis | null;
   clusterBreakWorld?: number;
 }): void {
@@ -53,13 +47,12 @@ export function collectPointSnaps({
 
   for (const from of selectionPoints) {
     for (const to of referencePoints) {
-      const toRole = (to as Partial<SnapPoint>).role;
-      if (from.role && toRole && from.role !== toRole) {
+      if (from.role && from.role !== to.role) {
         continue;
       }
 
-      const role = from.role ?? toRole;
-      const sourceId = (to as Partial<SnapPoint>).sourceId;
+      const role = from.role ?? to.role;
+      const sourceId = to.sourceId;
       const offsetX = to.x - from.x;
       const offsetY = to.y - from.y;
       const visualDistance = Math.hypot(offsetX, offsetY);
@@ -67,21 +60,21 @@ export function collectPointSnaps({
       if (enabledAxis !== "y") {
         const absX = Math.abs(offsetX);
         if (absX <= minOffset.x + SNAP_EPSILON) {
-          rawX.push({ from, to, offset: offsetX, absOffset: absX, visualDistance, role, sourceId });
+          rawX.push({ from, to, offset: offsetX, absOffset: absX, visualDistance, edge: to.edgeX, role, sourceId });
         }
       }
 
       if (enabledAxis !== "x") {
         const absY = Math.abs(offsetY);
         if (absY <= minOffset.y + SNAP_EPSILON) {
-          rawY.push({ from, to, offset: offsetY, absOffset: absY, visualDistance, role, sourceId });
+          rawY.push({ from, to, offset: offsetY, absOffset: absY, visualDistance, edge: to.edgeY, role, sourceId });
         }
       }
     }
   }
 
-  pushAxisCandidates("x", filterToNearestCluster(rawX, clusterBreakWorld), minOffset, nearest, kind);
-  pushAxisCandidates("y", filterToNearestCluster(rawY, clusterBreakWorld), minOffset, nearest, kind);
+  pushAxisCandidates("x", filterToNearestCluster(rawX, clusterBreakWorld), minOffset, nearest);
+  pushAxisCandidates("y", filterToNearestCluster(rawY, clusterBreakWorld), minOffset, nearest);
 }
 
 function filterToNearestCluster(
@@ -107,8 +100,7 @@ function pushAxisCandidates(
   axis: Axis,
   candidates: readonly RawPointCandidate[],
   minOffset: AxisMinOffset,
-  nearest: AxisSnapBuckets,
-  kind: "point" | "grid"
+  nearest: AxisSnapBuckets
 ): void {
   for (const candidate of candidates) {
     const current = axis === "x" ? minOffset.x : minOffset.y;
@@ -122,12 +114,13 @@ function pushAxisCandidates(
     }
 
     bucket.push({
-      kind,
+      kind: "point",
       axis,
       from: worldPoint(pt(candidate.from.x), pt(candidate.from.y)),
       to: worldPoint(pt(candidate.to.x), pt(candidate.to.y)),
       offset: candidate.offset,
       key: roundSnapValue(axis === "x" ? candidate.to.x : candidate.to.y),
+      edge: candidate.edge,
       role: candidate.role,
       sourceId: candidate.sourceId
     });
@@ -169,7 +162,8 @@ export function collectGuideSnaps({
             from: worldPoint(pt(from.x), pt(from.y)),
             to: worldPoint(pt(guideX), pt(from.y)),
             offset: offsetX,
-            key: roundSnapValue(guideX)
+            key: roundSnapValue(guideX),
+            edge: "guide"
           });
           minOffset.x = absX;
         }
@@ -191,7 +185,8 @@ export function collectGuideSnaps({
             from: worldPoint(pt(from.x), pt(from.y)),
             to: worldPoint(pt(from.x), pt(guideY)),
             offset: offsetY,
-            key: roundSnapValue(guideY)
+            key: roundSnapValue(guideY),
+            edge: "guide"
           });
           minOffset.y = absY;
         }
@@ -228,8 +223,6 @@ export function createPointSnapLines(nearest: AxisSnapBuckets): SnapLine[] {
         groups.set(groupKey, group);
       }
 
-      // Project the selection point onto the guide coordinate; at render time
-      // (post-snap, threshold 0) it already lies there up to float noise.
       group.points.push(
         axis === "x"
           ? worldPoint(pt(snap.key), pt(snap.from.y))
@@ -270,11 +263,6 @@ function dedupeAndSortLinePoints(axis: Axis, points: readonly WorldPoint[]): Wor
   return deduped.sort((a, b) => (axis === "x" ? a.y - b.y : a.x - b.x));
 }
 
-/**
- * When both edges of the selection align (equal-size objects), the centers
- * necessarily align too; the middle guide adds no information, so drop any
- * center line strictly bracketed by corner lines on the same axis.
- */
 function suppressBracketedCenterLines(lines: SnapLine[]): SnapLine[] {
   return lines.filter((line) => {
     if (line.type !== "points" || line.role !== "center" || line.points.length === 0) {

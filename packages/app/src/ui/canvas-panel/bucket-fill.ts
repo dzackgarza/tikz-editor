@@ -18,6 +18,40 @@ export type BucketFillEditResolution =
       reason?: string;
     };
 
+const COLOUR_PROPERTY_IDS = {
+  fill: ["fill-color", "adornment-fill-color"],
+  stroke: ["stroke-color", "adornment-draw-color"],
+  text: ["node-text-color", "adornment-text-color", "text-color"]
+} as const;
+
+export type ColourRole = keyof typeof COLOUR_PROPERTY_IDS;
+
+export function colourPropertyAction(
+  element: SceneElement,
+  snapshot: InspectorSnapshot,
+  role: ColourRole,
+  colorToken: string
+): { action: Extract<EditAction, { kind: "setProperty" }> } | { action: null; reason: string | undefined } {
+  const ids: readonly string[] = COLOUR_PROPERTY_IDS[role];
+  const property = getInspectorDescriptor(element, snapshot).sections
+    .flatMap((section) => section.properties)
+    .find((candidate): candidate is Extract<InspectorProperty, { kind: "color" }> => candidate.kind === "color" && ids.includes(candidate.id));
+  if (!property || !property.write.writable || property.write.elementId.length === 0) {
+    return { action: null, reason: property?.write.reason };
+  }
+  return {
+    action: {
+      kind: "setProperty",
+      elementId: property.write.elementId,
+      level: property.write.level,
+      key: property.write.key,
+      value: colorToken,
+      propertyId: property.write.propertyId,
+      clearKeys: colorClearKeys(property.syntaxValue)
+    }
+  };
+}
+
 export function resolveBucketFillEdit(args: {
   sourceId: string;
   colorToken: string;
@@ -44,28 +78,18 @@ export function resolveBucketFillEdit(args: {
     return { kind: "noop" };
   }
 
-  const descriptor = getInspectorDescriptor(element, {
+  const fill = colourPropertyAction(element, {
     source,
     editHandles,
     parseOptions: {
       activeFigureId:
         activeFigureId ?? (figureCount > 1 ? null : undefined)
     }
-  });
-  const fillProperty = findFillColorProperty(descriptor.sections.flatMap((section) => section.properties));
-  if (!fillProperty || !fillProperty.write.writable || fillProperty.write.elementId.length === 0) {
-    return { kind: "noop", reason: fillProperty?.write.reason };
+  }, "fill", colorToken);
+  if (!fill.action) {
+    return { kind: "noop", reason: fill.reason };
   }
-
-  const action: Extract<EditAction, { kind: "setProperty" }> = {
-    kind: "setProperty",
-    elementId: fillProperty.write.elementId,
-    level: fillProperty.write.level,
-    key: fillProperty.write.key,
-    value: colorToken,
-    propertyId: fillProperty.write.propertyId,
-    clearKeys: colorClearKeys(fillProperty.syntaxValue)
-  };
+  const action = fill.action;
   const result = applyEditAction(source, editHandles ?? [], action, {
     parseOptions: {
       activeFigureId:
@@ -87,18 +111,6 @@ export function resolveBucketFillEdit(args: {
     action,
     result
   };
-}
-
-function findFillColorProperty(properties: readonly InspectorProperty[]): Extract<InspectorProperty, { kind: "color" }> | null {
-  for (const property of properties) {
-    if (property.kind !== "color") {
-      continue;
-    }
-    if (property.id === "fill-color" || property.id === "adornment-fill-color") {
-      return property;
-    }
-  }
-  return null;
 }
 
 function colorClearKeys(syntaxValue: string | null): string[] | undefined {

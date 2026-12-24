@@ -24,7 +24,7 @@ const REORDER_ITEMS: readonly AppMenuItem[] = [
   }
 ];
 
-const ALIGN_ITEMS: readonly AppMenuItem[] = [
+export const ALIGN_ITEMS: readonly AppMenuItem[] = [
   {
     kind: "command",
     commandId: APP_MENU_COMMAND_IDS.ALIGN_LEFT,
@@ -58,7 +58,7 @@ const ALIGN_ITEMS: readonly AppMenuItem[] = [
   }
 ];
 
-const DISTRIBUTE_ITEMS: readonly AppMenuItem[] = [
+export const DISTRIBUTE_ITEMS: readonly AppMenuItem[] = [
   {
     kind: "command",
     commandId: APP_MENU_COMMAND_IDS.DISTRIBUTE_HORIZONTAL,
@@ -71,7 +71,7 @@ const DISTRIBUTE_ITEMS: readonly AppMenuItem[] = [
   }
 ];
 
-const TRANSFORM_ITEMS: readonly AppMenuItem[] = [
+export const TRANSFORM_ITEMS: readonly AppMenuItem[] = [
   {
     kind: "command",
     commandId: APP_MENU_COMMAND_IDS.ROTATE_LEFT_90,
@@ -152,31 +152,25 @@ const PATH_ITEMS: readonly AppMenuItem[] = [
 const SNAP_ITEMS: readonly AppMenuItem[] = [
   {
     kind: "command",
-    commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GRID,
-    label: "Snap to Grid"
+    commandId: APP_MENU_COMMAND_IDS.TOGGLE_LATTICE_LOCK,
+    label: "Lock to Lattice"
   },
   {
     kind: "command",
-    commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GUIDES,
-    label: "Snap to Guides"
+    commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECTS,
+    label: "Snap to Objects"
   },
   {
     kind: "command",
-    commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_POINTS,
-    label: "Snap to Object Points"
-  },
-  {
-    kind: "command",
-    commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_GAPS,
-    label: "Snap to Object Gaps"
+    commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT,
+    label: "Snap to Alignment Guides"
   }
 ];
 
 const EDIT_EQUATION_ITEM: AppMenuItem = {
   kind: "command",
   commandId: APP_MENU_COMMAND_IDS.EDIT_EQUATION,
-  label: "Edit Equation...",
-  accelerator: "CmdOrCtrl+Shift+E"
+  label: "Edit Equation..."
 };
 
 const TREE_ITEMS: readonly AppMenuItem[] = [
@@ -290,19 +284,6 @@ function buildSelectionCommandItems(includeFlattenForeach: boolean): readonly Ap
   const items: AppMenuItem[] = [
     {
       kind: "command",
-      commandId: APP_MENU_COMMAND_IDS.UNDO,
-      label: "Undo",
-      accelerator: "CmdOrCtrl+Z"
-    },
-    {
-      kind: "command",
-      commandId: APP_MENU_COMMAND_IDS.REDO,
-      label: "Redo",
-      accelerator: "CmdOrCtrl+Shift+Z"
-    },
-    { kind: "separator" },
-    {
-      kind: "command",
       commandId: APP_MENU_COMMAND_IDS.CUT,
       label: "Cut",
       accelerator: "CmdOrCtrl+X"
@@ -362,6 +343,16 @@ function buildSelectionCommandItems(includeFlattenForeach: boolean): readonly Ap
   return items;
 }
 
+export const OBJECT_MENU_MORE_ITEMS: readonly AppMenuItem[] = [
+  { kind: "command", commandId: APP_MENU_COMMAND_IDS.CUT, label: "Cut", accelerator: "CmdOrCtrl+X" },
+  { kind: "command", commandId: APP_MENU_COMMAND_IDS.COPY, label: "Copy", accelerator: "CmdOrCtrl+C" },
+  { kind: "command", commandId: APP_MENU_COMMAND_IDS.PASTE, label: "Paste", accelerator: "CmdOrCtrl+V" },
+  { kind: "command", commandId: APP_MENU_COMMAND_IDS.DELETE, label: "Delete", accelerator: "Delete" },
+  { kind: "submenu", label: "Transform", items: TRANSFORM_ITEMS },
+  { kind: "submenu", label: "Reorder", items: REORDER_ITEMS },
+  { kind: "command", commandId: APP_MENU_COMMAND_IDS.REPEAT, label: "Repeat…" }
+];
+
 const PATH_REORDER_TAIL_ITEMS: readonly AppMenuItem[] = [
   { kind: "separator" },
   {
@@ -393,27 +384,17 @@ function buildSingleSelectionSubmenuItems(includePathSubmenu: boolean): readonly
   return items;
 }
 
-const PATH_POINT_SELECTION_SUBMENU_ITEMS: readonly AppMenuItem[] = [
-  {
-    kind: "submenu",
-    label: "Path",
-    items: PATH_ITEMS
-  },
-  ...PATH_REORDER_TAIL_ITEMS
-];
-
-function buildPathPointSelectionItems(includeFlattenForeach: boolean): readonly AppMenuItem[] {
-  return [
-    ...PATH_POINT_ITEMS,
-    { kind: "separator" },
-    ...buildSelectionCommandItems(includeFlattenForeach),
-    ...PATH_POINT_SELECTION_SUBMENU_ITEMS
-  ];
+function buildPathPointSelectionItems(): readonly AppMenuItem[] {
+  return PATH_POINT_ITEMS;
 }
 
-function buildSingleSelectionItems(includeFlattenForeach: boolean, includePathSubmenu: boolean): readonly AppMenuItem[] {
+function buildSingleSelectionItems(includeFlattenForeach: boolean, includePathSubmenu: boolean, includeSimplifyPath = false): readonly AppMenuItem[] {
   return [
     ...buildSelectionCommandItems(includeFlattenForeach),
+    ...(includeSimplifyPath ? [
+      { kind: "command", commandId: APP_MENU_COMMAND_IDS.PATH_SIMPLIFY, label: "Simplify path" } as const,
+      { kind: "separator" } as const
+    ] : []),
     ...buildSingleSelectionSubmenuItems(includePathSubmenu)
   ];
 }
@@ -492,6 +473,7 @@ export function buildCanvasContextMenuDefinition(
     includeEditEquationForSingleNode?: boolean;
     nodePositioningAction?: "position-relative" | "convert-absolute" | null;
     includePathSubmenuForSingleSelection?: boolean;
+    includeSimplifyPathForSingleSelection?: boolean;
     includeFlattenForeach?: boolean;
     includeMatrixMultiRemoveRow?: boolean;
     includeMatrixMultiRemoveColumn?: boolean;
@@ -503,13 +485,13 @@ export function buildCanvasContextMenuDefinition(
 ) {
   const includeFlattenForeach = options.includeFlattenForeach === true;
   const includePathSubmenuForSingleSelection = options.includePathSubmenuForSingleSelection === true;
-  const selectionSingleItems = buildSingleSelectionItems(includeFlattenForeach, includePathSubmenuForSingleSelection);
+  const selectionSingleItems = buildSingleSelectionItems(includeFlattenForeach, includePathSubmenuForSingleSelection, options.includeSimplifyPathForSingleSelection === true);
   const selectionSingleNodeItems = buildSelectionSingleNodeItems(
     options.includeEditEquationForSingleNode === true,
     options.nodePositioningAction,
     includeFlattenForeach
   );
-  const pathPointSelectionItems = buildPathPointSelectionItems(includeFlattenForeach);
+  const pathPointSelectionItems = buildPathPointSelectionItems();
   const selectionMultiItems = withMatrixMultiItems(buildMultiSelectionItems(includeFlattenForeach), options);
   const singleMatrixItems = buildSingleSelectionItems(includeFlattenForeach, false);
 
@@ -517,22 +499,15 @@ export function buildCanvasContextMenuDefinition(
     "canvas-empty": [
       {
         kind: "command",
-        commandId: APP_MENU_COMMAND_IDS.UNDO,
-        label: "Undo",
-        accelerator: "CmdOrCtrl+Z"
-      },
-      {
-        kind: "command",
-        commandId: APP_MENU_COMMAND_IDS.REDO,
-        label: "Redo",
-        accelerator: "CmdOrCtrl+Shift+Z"
-      },
-      { kind: "separator" },
-      {
-        kind: "command",
         commandId: APP_MENU_COMMAND_IDS.PASTE,
         label: "Paste",
         accelerator: "CmdOrCtrl+V"
+      },
+      {
+        kind: "command",
+        commandId: APP_MENU_COMMAND_IDS.SELECT_ALL,
+        label: "Select All",
+        accelerator: "CmdOrCtrl+A"
       },
       { kind: "separator" },
       {
@@ -554,7 +529,7 @@ export function buildCanvasContextMenuDefinition(
       {
         kind: "command",
         commandId: APP_MENU_COMMAND_IDS.TOGGLE_GUIDES,
-        label: "Guide Lines"
+        label: "Ruler Guides"
       },
       {
         kind: "submenu",

@@ -505,6 +505,21 @@ export function emitSvgModel(scene: SceneFigure, opts: EmitSvgOptions = {}): Svg
     const rotation = element.rotation ?? 0;
     const hasRotation = Math.abs(rotation) > 1e-6;
     const svgElementTransform = element.transform ? worldTransformToSvgTransform(element.transform, viewBox) : null;
+    if (element.textRenderInfo?.mode === "image") {
+      const image = element.textRenderInfo;
+      const transforms: string[] = [];
+      if (svgElementTransform) transforms.push(formatMatrix(svgElementTransform));
+      if (hasRotation) transforms.push(`rotate(${fmt(-rotation)} ${fmt(position.x)} ${fmt(position.y)})`);
+      if (Math.abs(image.angleDeg) > 1e-6) transforms.push(`rotate(${fmt(-image.angleDeg)} ${fmt(position.x)} ${fmt(position.y)})`);
+      const transformAttr = transforms.length > 0 ? ` transform="${transforms.join(" ")}"` : "";
+      appendPart(
+        `${element.id}:image`,
+        element.sourceRef.sourceId,
+        element.id,
+        `<image data-source-id="${escapeAttr(element.sourceRef.sourceId)}" data-image-file="${escapeAttr(image.fileName)}" href="${escapeAttr(image.fileName)}" x="${fmt(position.x - image.widthPt / 2)}" y="${fmt(position.y - image.heightPt / 2)}" width="${fmt(image.widthPt)}" height="${fmt(image.heightPt)}" preserveAspectRatio="xMidYMid meet"${transformAttr} />`
+      );
+      continue;
+    }
     if (element.textRenderInfo?.mode === "mathjax") {
       const rendered = opts.textEngine?.renderFromCache(element.textRenderInfo.cacheKey) ?? null;
       if (!rendered) {
@@ -610,7 +625,6 @@ function encodePathData(commands: ScenePathCommand[], viewBox: { y: number; heig
       const to = toSvgPoint(command.to, viewBox);
       const sweep = command.sweep ? 0 : 1;
       chunks.push(
-        // Path points are mirrored into SVG space (`toSvgPoint`), so arc rotation must be mirrored too.
         `A ${fmt(command.rx)} ${fmt(command.ry)} ${fmt(-command.xAxisRotation)} ${command.largeArc ? 1 : 0} ${sweep} ${fmt(to.x)} ${fmt(to.y)}`
       );
       continue;
@@ -861,7 +875,6 @@ function computeShadingTransform(bounds: SvgBounds, angle: number): ShadingTrans
     centerY: (bounds.minY + bounds.maxY) / 2,
     scaleX,
     scaleY,
-    // Scene coordinates are mirrored into SVG space, so shading rotations must be mirrored too.
     rotation: -resolvedAngle
   };
 }
@@ -1224,7 +1237,6 @@ function renderPatternElement(
   const transformParts: string[] = [];
   const effectiveGlobalPhase = context.globalYPhase - y;
   if (Math.abs(effectiveGlobalPhase) > 1e-6) {
-    // Keep pattern coordinates in the same affine y frame as toSvgPoint: y_svg = C - y.
     transformParts.push(`translate(0 ${fmt(effectiveGlobalPhase)})`);
   }
   if (patternTransform && patternTransform.trim().length > 0) {

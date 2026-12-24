@@ -114,7 +114,7 @@ test("left and right splitters resize layout panes", async ({ page }) => {
 test("developer panel toggles from shortcut and menu checked state", async ({ page }) => {
   await gotoApp(page);
 
-  await page.keyboard.press("ControlOrMeta+Shift+D");
+  await page.keyboard.press("ControlOrMeta+Alt+Shift+D");
   await expect(page.getByTestId("developer-panel")).toBeVisible();
   await expect(page.getByText("Developer Panel")).toBeVisible();
 

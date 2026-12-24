@@ -28,7 +28,9 @@ import {
   lineJoinPresetFromStyle,
   lineWidthPresetLabel
 } from "./inspector/preset-values.js";
-import { resolveTransformInspectorValues } from "./property-write-builders.js";
+import { DEFAULT_TRANSFORM_INSPECTOR_VALUES, resolveTransformInspectorValues } from "./property-write-builders.js";
+import { axisLatticeScale, latticeShiftField } from "./lattice-units.js";
+import { resolveFigureCoordinateFrame } from "./coordinate-frame.js";
 import {
   FOREACH_TEMPLATE_TARGET_PREFIX,
   makeStyleSourceTargetId,
@@ -629,27 +631,26 @@ function buildAddPropertyTemplates(
 ): Record<string, InspectorProperty> {
   const propertyMap = new Map(descriptor.sections.flatMap((section) => section.properties.map((property) => [property.id, property] as const)));
   const transformValues = resolveTransformInspectorValues(source, descriptor.writeTargetId, snapshot.parseOptions);
+  const latticeScale = axisLatticeScale(resolveFigureCoordinateFrame(source, snapshot.parseOptions));
   const noopWrite: SetPropertyWriteTarget = { mode: "setProperty", elementId: descriptor.writeTargetId ?? "", level: "command", key: "", writable: true };
   const templates: InspectorProperty[] = [
     ...(descriptor.sections.flatMap((section) => section.properties)).filter((property) => isAddableProperty(property.id, property.kind)),
-    {
+    latticeShiftField({
       kind: "number",
       id: "xshift",
       label: "X shift",
-      value: transformValues.xshift,
-      step: 0.1,
-      unit: "pt",
+      valuePt: transformValues.xshift,
+      defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
       write: { ...noopWrite, key: "xshift", transformContext: { key: "xshift", values: transformValues } }
-    },
-    {
+    }, latticeScale.x),
+    latticeShiftField({
       kind: "number",
       id: "yshift",
       label: "Y shift",
-      value: transformValues.yshift,
-      step: 0.1,
-      unit: "pt",
+      valuePt: transformValues.yshift,
+      defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
       write: { ...noopWrite, key: "yshift", transformContext: { key: "yshift", values: transformValues } }
-    },
+    }, latticeScale.y),
     {
       kind: "number",
       id: "xscale",
@@ -717,7 +718,7 @@ function buildAddPropertyTemplates(
       kind: "fillMode",
       id: "fill-mode",
       label: "Mode",
-      value: element.style.fillPattern ? "pattern" : element.style.shadeEnabled ? "gradient" : "solid",
+      value: element.style.fillPattern ? "pattern" : element.style.shadeEnabled ? (element.style.shading === "radial" ? "radial-gradient" : "linear-gradient") : (element.style.fill == null || element.style.fill === "none" ? "none" : "solid"),
       options: FILL_MODE_OPTIONS,
       context: {
         fillColor: colorPropertyValue(propertyMap.get("fill-color")),
@@ -1002,7 +1003,10 @@ function entryValueForProperty(entry: OptionEntry, property: InspectorProperty):
     case "fillMode": {
       const key = normalizeOptionKey(entry.key);
       if (key === "pattern") return normalized.toLowerCase() === "none" ? "solid" : "pattern";
-      if (key === "shade" || key === "shading" || key.endsWith("color")) return "gradient";
+      if (key === "shading") return normalized.toLowerCase() === "radial" ? "radial-gradient" : "linear-gradient";
+      if (key === "shade" || key.endsWith("color")) return "linear-gradient";
+      if (key === "fill" && normalized.toLowerCase() === "none") return "none";
+      if (key === "fill") return "solid";
       return property.value;
     }
     case "fillShading":
@@ -1049,7 +1053,7 @@ function styleValueForProperty(property: InspectorProperty, style: ResolvedStyle
     case "line-join":
       return style.lineJoin;
     case "fill-mode":
-      return style.fillPattern ? "pattern" : style.shadeEnabled ? "gradient" : "solid";
+      return style.fillPattern ? "pattern" : style.shadeEnabled ? (style.shading === "radial" ? "radial-gradient" : "linear-gradient") : (style.fill == null || style.fill === "none" ? "none" : "solid");
     case "fill-shading":
       return fillShadingPresetFromStyleName(style.shading);
     case "fill-pattern":

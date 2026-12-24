@@ -4,19 +4,18 @@ import type { OptionListAst } from "../../options/types.js";
 import { parseCoordinateLike, parseLength } from "../../semantic/coords/parse-length.js";
 import type { SceneElement } from "../../semantic/types.js";
 import type { StyleChainEntry } from "../../semantic/style-chain.js";
-import { CM_PER_PT } from "../format.js";
+import { PT_PER_CM } from "../format.js";
+import { axisLatticeScale, type AxisLatticeScale } from "../lattice-units.js";
+import { resolveFigureCoordinateFrame } from "../coordinate-frame.js";
 import type { EditParseOptions } from "../parse-options.js";
 import { normalizeOptionKey } from "../option-key.js";
 import { findPathStatementById } from "../statement-find.js";
 
-const GRID_DEFAULT_STEP_CM = 1;
+const GRID_DEFAULT_STEP_PT = PT_PER_CM;
 
-export type GridInspectorState = {
-  keywordId: string;
-  step: number;
-  xstep: number;
-  ystep: number;
-};
+export type GridInspectorState =
+  | { keywordId: string; skewed: false; step: number; xstep: number; ystep: number }
+  | { keywordId: string; skewed: true };
 
 export function resolveGridInspectorState(
   element: SceneElement,
@@ -37,9 +36,12 @@ export function resolveGridInspectorState(
   if (!gridKeyword) {
     return null;
   }
-  const values = resolveGridStepValuesFromStyleChainAndOptions(element.styleChain, gridKeyword.options);
+  const scale = axisLatticeScale(resolveFigureCoordinateFrame(source, parseOptions));
+  const values = resolveGridStepValuesFromStyleChainAndOptions(element.styleChain, gridKeyword.options, scale);
+  if ("skewed" in values) return { keywordId: gridKeyword.keyword.id, skewed: true };
   return {
     keywordId: gridKeyword.keyword.id,
+    skewed: false,
     step: values.step,
     xstep: values.xstep,
     ystep: values.ystep
@@ -88,19 +90,24 @@ function collectGridKeywords(
 
 function resolveGridStepValuesFromStyleChainAndOptions(
   styleChain: readonly StyleChainEntry[],
-  optionItem: Extract<PathItem, { kind: "PathOption" }> | null
-): { step: number; xstep: number; ystep: number } {
+  optionItem: Extract<PathItem, { kind: "PathOption" }> | null,
+  scale: AxisLatticeScale
+): GridStepValues {
   const optionLists = [
     ...styleChain.flatMap((entry) => entry.rawOptions),
     ...(optionItem ? [optionItem.options] : [])
   ];
 
-  return resolveGridStepValuesFromOptionLists(optionLists);
+  return resolveGridStepValuesFromOptionLists(optionLists, scale);
 }
 
-function resolveGridStepValuesFromOptionLists(optionLists: readonly OptionListAst[]): { step: number; xstep: number; ystep: number } {
-  let xstep = GRID_DEFAULT_STEP_CM;
-  let ystep = GRID_DEFAULT_STEP_CM;
+type GridStepValues = { step: number; xstep: number; ystep: number } | { skewed: true };
+
+function resolveGridStepValuesFromOptionLists(optionLists: readonly OptionListAst[], scale: AxisLatticeScale): GridStepValues {
+  if (scale.x === null || scale.y === null) return { skewed: true };
+  const { x: ptPerX, y: ptPerY } = scale;
+  let xstep = GRID_DEFAULT_STEP_PT / ptPerX;
+  let ystep = GRID_DEFAULT_STEP_PT / ptPerY;
 
   for (const optionList of optionLists) {
     for (const entry of optionList.entries) {
@@ -110,17 +117,19 @@ function resolveGridStepValuesFromOptionLists(optionLists: readonly OptionListAs
 
       const key = normalizeOptionKey(entry.key);
       if (key === "step") {
-        const parsed = parseGridStepValueCm(entry.valueRaw);
-        if (!parsed) {
+        const pair = parseCoordinateLike(entry.valueRaw);
+        const x = parseGridStepUnits(pair ? pair.x : entry.valueRaw, ptPerX);
+        const y = parseGridStepUnits(pair ? pair.y : entry.valueRaw, ptPerY);
+        if (x == null || y == null) {
           continue;
         }
-        xstep = parsed.x;
-        ystep = parsed.y;
+        xstep = x;
+        ystep = y;
         continue;
       }
 
       if (key === "xstep" || key === "x step") {
-        const parsed = parseGridLengthCm(entry.valueRaw);
+        const parsed = parseGridStepUnits(entry.valueRaw, ptPerX);
         if (parsed != null) {
           xstep = parsed;
         }
@@ -128,7 +137,7 @@ function resolveGridStepValuesFromOptionLists(optionLists: readonly OptionListAs
       }
 
       if (key === "ystep" || key === "y step") {
-        const parsed = parseGridLengthCm(entry.valueRaw);
+        const parsed = parseGridStepUnits(entry.valueRaw, ptPerY);
         if (parsed != null) {
           ystep = parsed;
         }
@@ -137,44 +146,19 @@ function resolveGridStepValuesFromOptionLists(optionLists: readonly OptionListAs
   }
 
   return {
-    step: Math.abs(xstep - ystep) <= 1e-6 ? xstep : GRID_DEFAULT_STEP_CM,
+    step: Math.abs(xstep - ystep) <= 1e-6 ? xstep : GRID_DEFAULT_STEP_PT / ptPerX,
     xstep,
     ystep
   };
 }
 
-function parseGridStepValueCm(raw: string): { step: number | null; x: number; y: number } | null {
-  const pair = parseCoordinateLike(raw);
-  if (pair) {
-    const x = parseGridLengthCm(pair.x);
-    const y = parseGridLengthCm(pair.y);
-    if (x == null || y == null) {
-      return null;
-    }
-    return {
-      step: Math.abs(x - y) <= 1e-6 ? x : null,
-      x,
-      y
-    };
-  }
-
-  const scalar = parseGridLengthCm(raw);
-  if (scalar == null) {
+function parseGridStepUnits(raw: string, ptPerUnit: number): number | null {
+  const trimmed = raw.trim();
+  const value = /^[+-]?(\d+\.?\d*|\.\d+)$/.test(trimmed) ? Number(trimmed) : (parseLength(trimmed, "pt") ?? NaN) / ptPerUnit;
+  if (!Number.isFinite(value) || value <= 0) {
     return null;
   }
-  return {
-    step: scalar,
-    x: scalar,
-    y: scalar
-  };
-}
-
-function parseGridLengthCm(raw: string): number | null {
-  const parsedPt = parseLength(raw, "cm");
-  if (parsedPt == null || !Number.isFinite(parsedPt) || parsedPt <= 0) {
-    return null;
-  }
-  return normalizeTinyNumber(parsedPt * CM_PER_PT);
+  return normalizeTinyNumber(value);
 }
 
 function normalizeTinyNumber(value: number): number {

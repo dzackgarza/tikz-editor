@@ -220,8 +220,6 @@ export function evaluatePathStatement(
   const emittedTreeHookDiagnostics = new Set<string>();
   const honorInitialCurrentPoint = options.honorInitialCurrentPoint === true;
   if (!honorInitialCurrentPoint) {
-    // Each standalone TikZ path starts from a fresh current point; leaking the
-    // previous statement's endpoint breaks node placement for node-only paths.
     context.currentPoint = null;
     context.pathStartPoint = null;
   }
@@ -1914,10 +1912,6 @@ export function evaluatePathStatement(
       };
       const sourceLogicalPoint = currentPointLogical ?? context.currentPoint;
       const hasOperatorSegment = currentOperator != null && context.currentPoint != null && sourceLogicalPoint != null;
-      // For -| and |- operators, compute border intersections using the bend point
-      // direction rather than the direct source→target direction.
-      // -| means horizontal-then-vertical: bend at (target.x, source.y)
-      // |- means vertical-then-horizontal: bend at (source.x, target.y)
       const sourceBorderRef = hasOperatorSegment && currentOperator === "-|"
         ? wp(evaluated.world.x, sourceLogicalPoint.y)
         : hasOperatorSegment && currentOperator === "|-"
@@ -2719,9 +2713,15 @@ function explicitLengthNeedsFrameTransform(styleChain: StyleChainEntry[]): boole
           entry.key === "scale" ||
           entry.key === "xscale" ||
           entry.key === "yscale" ||
+          entry.key === "xslant" ||
+          entry.key === "yslant" ||
+          entry.key === "/tikz/xslant" ||
+          entry.key === "/tikz/yslant" ||
           entry.key === "rotate" ||
           entry.key === "rotate around" ||
           entry.key === "/tikz/rotate around" ||
+          entry.key === "scale around" ||
+          entry.key === "/tikz/scale around" ||
           entry.key === "cm" ||
           entry.key === "/tikz/cm"
         ) {

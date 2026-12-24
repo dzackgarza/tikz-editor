@@ -143,7 +143,8 @@ export function parseFontStyle(
 }
 
 export function parseAxisVector(raw: string, axis: "x" | "y"): TransformAxisVector | null {
-  const pair = parseCoordinateLike(raw);
+  const normalized = normalizeOptionValue(raw);
+  const pair = parseCoordinateLike(normalized);
   if (pair) {
     const x = parseLength(pair.x, "cm");
     const y = parseLength(pair.y, "cm");
@@ -153,7 +154,7 @@ export function parseAxisVector(raw: string, axis: "x" | "y"): TransformAxisVect
     return transformAxisVector(x, y);
   }
 
-  const length = parseLength(raw, "cm");
+  const length = parseLength(normalized, "cm");
   if (length == null) {
     return null;
   }

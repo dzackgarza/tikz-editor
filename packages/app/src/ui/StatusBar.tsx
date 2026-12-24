@@ -1,34 +1,19 @@
-import { RiArrowDownSLine, RiAspectRatioLine, RiGridLine } from "@remixicon/react";
+import { ZoomDisplayControl } from "./ZoomDisplayControl";
 import { useEditorStore } from "../store/store";
 import type { CanvasDragKind, ToolMode } from "../store/types";
 import { getModifierKeyLabels, type ModifierKeyLabels } from "./key-labels";
 import { useFrameTimingStats } from "./useFrameTimingStats";
-import { RenderedTooltip } from "./RenderedTooltip";
 import css from "./StatusBar.module.css";
-
-const TEX_PT_PER_IN = 72.27;
-const CSS_SCREEN_DPI = 96;
-// Canvas transforms use CSS pixels, whose reference inch is 96 px.
-const ACTUAL_SIZE_SCALE = CSS_SCREEN_DPI / TEX_PT_PER_IN;
-const ZOOM_LEVELS = [25, 50, 75, 100, 125, 150, 200, 300, 400] as const;
-const MIN_ZOOM_PERCENT = 25;
-const MAX_ZOOM_PERCENT = 400;
 
 export function StatusBar() {
   const snapshot = useEditorStore((s) => s.snapshot);
   const activeFigureId = useEditorStore((s) => s.activeFigureId);
   const currentDocument = useEditorStore((s) => s.documents[s.activeDocumentId] ?? null);
-  const canvasTransform = useEditorStore((s) => s.canvasTransform);
-  const canvasFitToContentScale = useEditorStore((s) => s.canvasFitToContentScale);
-  const fitToContentModeActive = useEditorStore((s) => s.fitToContentModeActive);
-  const showGrid = useEditorStore((s) => s.showGrid);
   const selectedIds = useEditorStore((s) => s.selectedElementIds);
   const pendingRequestId = useEditorStore((s) => s.pendingRequestId);
   const toolMode = useEditorStore((s) => s.toolMode);
   const activeCanvasDragKind = useEditorStore((s) => s.activeCanvasDragKind);
   const activeSourceScrubSourceId = useEditorStore((s) => s.activeSourceScrubSourceId);
-  const canvasStatusHint = useEditorStore((s) => s.canvasStatusHint);
-  const dispatch = useEditorStore((s) => s.dispatch);
 
   const showPerf = import.meta.env.DEV;
   const perfStats = useFrameTimingStats(activeCanvasDragKind, showPerf);
@@ -48,32 +33,6 @@ export function StatusBar() {
   const figures = snapshot.figures;
   const activeFigureIndex = activeFigureId ? figures.findIndex((figure) => figure.id === activeFigureId) : -1;
   const showFigureContext = figures.length > 1 && activeFigureIndex >= 0;
-  const zoomPercent = Math.round((canvasTransform.scale / ACTUAL_SIZE_SCALE) * 100);
-  const fitToContentDoubleZoomPercent = canvasFitToContentScale == null
-    ? MAX_ZOOM_PERCENT
-    : Math.ceil((canvasFitToContentScale / ACTUAL_SIZE_SCALE) * 200);
-  const maxZoomPercent = Math.max(MAX_ZOOM_PERCENT, fitToContentDoubleZoomPercent, zoomPercent);
-  const sliderZoomPercent = Math.max(MIN_ZOOM_PERCENT, Math.min(maxZoomPercent, zoomPercent));
-  const zoomOptions = [...new Set([
-    ...ZOOM_LEVELS.filter((level) => level <= maxZoomPercent),
-    maxZoomPercent,
-    zoomPercent
-  ])].sort((left, right) => left - right);
-
-  const requestZoomPercent = (percent: number) => {
-    if (!Number.isFinite(percent)) {
-      return;
-    }
-    dispatch({ type: "REQUEST_ZOOM_SCALE", scale: (percent / 100) * ACTUAL_SIZE_SCALE });
-  };
-  const toggleFitToContent = () => {
-    if (fitToContentModeActive) {
-      dispatch({ type: "SET_FIT_TO_CONTENT_MODE", active: false });
-      return;
-    }
-    dispatch({ type: "REQUEST_FIT_TO_CONTENT" });
-  };
-
   const perfClassName =
     perfStats.maxFrameMs != null && perfStats.maxFrameMs >= 40
       ? css.error
@@ -155,12 +114,6 @@ export function StatusBar() {
           </div>
         )}
 
-        {canvasStatusHint && (
-          <div className={css.cell}>
-            <span className={css.hint}>{canvasStatusHint}</span>
-          </div>
-        )}
-
         {modifierHint && (
           <div className={css.cell}>
             <span className={css.label}>Modifiers:</span>
@@ -210,54 +163,7 @@ export function StatusBar() {
           </div>
         )}
 
-        <RenderedTooltip content={showGrid ? "Hide grid" : "Show grid"}>
-          <button
-            type="button"
-            className={[css.iconButton, showGrid ? css.iconButtonActive : ""].filter(Boolean).join(" ")}
-            aria-label={showGrid ? "Hide grid" : "Show grid"}
-            aria-pressed={showGrid}
-            onClick={() => { dispatch({ type: "TOGGLE_CANVAS_AID", aid: "grid" }); }}
-          >
-            <RiGridLine size={15} aria-hidden="true" />
-          </button>
-        </RenderedTooltip>
-
-        <RenderedTooltip content="Fit to content">
-          <button
-            type="button"
-            className={[css.iconButton, fitToContentModeActive ? css.iconButtonActive : ""].filter(Boolean).join(" ")}
-            aria-label="Fit to content"
-            aria-pressed={fitToContentModeActive}
-            onClick={toggleFitToContent}
-          >
-            <RiAspectRatioLine size={15} aria-hidden="true" />
-          </button>
-        </RenderedTooltip>
-
-        <input
-          className={css.zoomSlider}
-          type="range"
-          min={MIN_ZOOM_PERCENT}
-          max={maxZoomPercent}
-          step={1}
-          value={sliderZoomPercent}
-          aria-label="Zoom"
-          onChange={(event) => { requestZoomPercent(Number(event.currentTarget.value)); }}
-        />
-
-        <span className={css.zoomSelectWrap}>
-          <select
-            className={css.zoomSelect}
-            value={String(zoomPercent)}
-            aria-label="Zoom percentage"
-            onChange={(event) => { requestZoomPercent(Number(event.currentTarget.value)); }}
-          >
-            {zoomOptions.map((level) => (
-              <option key={level} value={level}>{level}%</option>
-            ))}
-          </select>
-          <RiArrowDownSLine className={css.zoomSelectCaret} size={14} aria-hidden="true" />
-        </span>
+        <ZoomDisplayControl triggerClassName={css.zoomAction} />
       </div>
     </div>
   );
@@ -306,15 +212,20 @@ function resolveToolCreateModifierHint(toolMode: ToolMode, keys: ModifierKeyLabe
     case "addGrid":
       return `${keys.shift} draw a square grid · ${snapHint}`;
     case "select":
+    case "lasso":
+    case "erase":
     case "magnify":
     case "addBucket":
     case "addNode":
+    case "addPoint":
+    case "addImage":
     case "addMatrix":
     case "addShape":
     case "addPath":
     case "addFreehand":
     case "addLine":
     case "addCircle":
+    case "addArc":
     case "addArrow":
     case "addBezier":
       return snapHint;

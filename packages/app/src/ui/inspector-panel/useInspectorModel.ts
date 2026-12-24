@@ -17,6 +17,8 @@ import {
   type TransformInspectorMutationContext
 } from "tikz-editor/edit/property-write-builders";
 import { resolvePropertyTarget } from "tikz-editor/edit/property-target";
+import { axisLatticeScale, latticeShiftField } from "tikz-editor/edit/lattice-units";
+import { resolveFigureCoordinateFrame } from "tikz-editor/edit/coordinate-frame";
 import { buildStylesCascadeModel } from "tikz-editor/edit/styles-cascade";
 import { resolveFigureBoundsState } from "tikz-editor/edit/figure-bounds";
 import type { SceneElement } from "tikz-editor/semantic/types";
@@ -89,32 +91,29 @@ function buildScopeInspectorDescriptor(
     resolved.kind === "found" ? resolved.target.options?.entries : null
   );
   const transformValues = transformContext.values;
+  const latticeScale = axisLatticeScale(resolveFigureCoordinateFrame(source, parseOptions ?? {}));
   const sections: InspectorSection[] = [
     {
       id: "transform",
       title: "Transform",
       sourceLevel: "command",
       properties: [
-        {
+        latticeShiftField({
           kind: "number",
           id: "xshift",
           label: "X shift",
-          value: transformValues.xshift,
-          step: 0.1,
-          unit: "pt",
-          defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
+          valuePt: transformValues.xshift,
+          defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
           write: buildScopeTransformWriteTarget(scopeId, writable, readOnlyReason, "xshift", transformContext)
-        },
-        {
+        }, latticeScale.x),
+        latticeShiftField({
           kind: "number",
           id: "yshift",
           label: "Y shift",
-          value: transformValues.yshift,
-          step: 0.1,
-          unit: "pt",
-          defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
+          valuePt: transformValues.yshift,
+          defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
           write: buildScopeTransformWriteTarget(scopeId, writable, readOnlyReason, "yshift", transformContext)
-        },
+        }, latticeScale.y),
         {
           kind: "number",
           id: "xscale",
@@ -195,11 +194,6 @@ export function useInspectorModel(args: {
       const k = s.activeCanvasDragKind;
       if (k === "element" || k === "resize" || k === "rotate" || k === "handle") return;
       if (s.source !== prev.source || s.snapshot !== prev.snapshot) {
-        // When the source has changed but the snapshot hasn't caught up yet
-        // (snapshot.source !== source), skip the update. The expensive inspector
-        // useMemo hooks (descriptors, provenance) would use mismatched sources,
-        // causing cache misses and redundant full parses. Wait for SNAPSHOT_READY
-        // to bring both into sync, then update in one shot.
         if (s.source !== s.snapshot.source) {
           return;
         }

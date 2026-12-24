@@ -1,4 +1,6 @@
 import type { PathItem } from "../../ast/types.js";
+import { axisLatticeScale, latticeShiftField } from "../lattice-units.js";
+import { resolveFigureCoordinateFrame } from "../coordinate-frame.js";
 import type { OptionEntry, OptionListAst } from "../../options/types.js";
 import { parseLength } from "../../semantic/coords/parse-length.js";
 import type { SceneElement } from "../../semantic/types.js";
@@ -107,6 +109,7 @@ export function buildMatrixInspectorDescriptor(
   const readOnlyReason = undefined;
   const transformContext = resolveTransformInspectorMutationContext(source, matrixId, parseOptions, resolveTarget);
   const transformValues = transformContext.values;
+  const latticeScale = axisLatticeScale(resolveFigureCoordinateFrame(source, parseOptions));
   const rowSepPt = resolveMatrixSpacingPt(resolved.target.options, "row sep");
   const columnSepPt = resolveMatrixSpacingPt(resolved.target.options, "column sep");
   const drawColor = resolveMatrixColorOption(resolved.target.options, "draw");
@@ -123,14 +126,12 @@ export function buildMatrixInspectorDescriptor(
         title: "Transform",
         sourceLevel: "command",
         properties: [
-          {
+          latticeShiftField({
             kind: "number",
             id: "xshift",
             label: "X shift",
-            value: transformValues.xshift,
-            step: 0.1,
-            unit: "pt",
-            defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
+            valuePt: transformValues.xshift,
+            defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
             write: {
               mode: "setProperty",
               elementId: matrixId,
@@ -144,15 +145,13 @@ export function buildMatrixInspectorDescriptor(
               writable,
               reason: readOnlyReason
             }
-          },
-          {
+          }, latticeScale.x),
+          latticeShiftField({
             kind: "number",
             id: "yshift",
             label: "Y shift",
-            value: transformValues.yshift,
-            step: 0.1,
-            unit: "pt",
-            defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
+            valuePt: transformValues.yshift,
+            defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
             write: {
               mode: "setProperty",
               elementId: matrixId,
@@ -166,7 +165,7 @@ export function buildMatrixInspectorDescriptor(
               writable,
               reason: readOnlyReason
             }
-          },
+          }, latticeScale.y),
           {
             kind: "number",
             id: "xscale",
@@ -341,6 +340,7 @@ export function buildTreeInspectorDescriptor(
   const readOnlyReason = undefined;
   const transformContext = resolveTransformInspectorMutationContext(source, sourceId, parseOptions, resolveTarget);
   const transformValues = transformContext.values;
+  const latticeScale = axisLatticeScale(resolveFigureCoordinateFrame(source, parseOptions));
 
   const resolveRootLayoutWriteTargetId = (key: string): string => {
     if (!TREE_ROOT_LAYOUT_KEYS.has(normalizeOptionKey(key))) {
@@ -378,14 +378,12 @@ export function buildTreeInspectorDescriptor(
         title: "Transform",
         sourceLevel: "command",
         properties: [
-          {
+          latticeShiftField({
             kind: "number",
             id: "xshift",
             label: "X shift",
-            value: transformValues.xshift,
-            step: 0.1,
-            unit: "pt",
-            defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
+            valuePt: transformValues.xshift,
+            defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
             write: {
               mode: "setProperty",
               elementId: sourceId,
@@ -399,15 +397,13 @@ export function buildTreeInspectorDescriptor(
               writable,
               reason: readOnlyReason
             }
-          },
-          {
+          }, latticeScale.x),
+          latticeShiftField({
             kind: "number",
             id: "yshift",
             label: "Y shift",
-            value: transformValues.yshift,
-            step: 0.1,
-            unit: "pt",
-            defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
+            valuePt: transformValues.yshift,
+            defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
             write: {
               mode: "setProperty",
               elementId: sourceId,
@@ -421,7 +417,7 @@ export function buildTreeInspectorDescriptor(
               writable,
               reason: readOnlyReason
             }
-          },
+          }, latticeScale.y),
           {
             kind: "number",
             id: "xscale",

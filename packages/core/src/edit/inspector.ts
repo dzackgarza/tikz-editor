@@ -1,4 +1,6 @@
 import { TREE_CHILD_NODE_READONLY_KEYS } from "./tree-editing.js";
+import { axisLatticeScale, latticeShiftField } from "./lattice-units.js";
+import { resolveFigureCoordinateFrame } from "./coordinate-frame.js";
 import {
   makeForeachTemplateTargetId,
   makePicTemplateTargetId,
@@ -233,9 +235,9 @@ const FOREACH_VARIABLE_READONLY_REASON = "This property depends on foreach itera
 const NODE_TARGET_KINDS = new Set(["node-item", "matrix-cell", "tree-child"]);
 const NODE_PAINT_STYLE_KINDS = new Set<StyleChainEntry["kind"]>(["every-node", "every-shape"]);
 const NODE_PAINT_SOURCE_KINDS = new Set(["node-options"]);
-const NODE_BACKED_SECTION_ORDER = ["transform", "node", "stroke", "fill", "path", "grid", "text", "shadow"] as const;
-const PATH_SECTION_ORDER = ["transform", "grid", "path", "stroke", "fill", "text", "shadow"] as const;
-const DEFAULT_SECTION_ORDER = ["transform", "stroke", "fill", "text", "shadow"] as const;
+const NODE_BACKED_SECTION_ORDER = ["stroke", "fill", "shadow", "node", "text", "path", "grid", "transform"] as const;
+const PATH_SECTION_ORDER = ["stroke", "fill", "shadow", "text", "path", "grid", "transform"] as const;
+const DEFAULT_SECTION_ORDER = ["stroke", "fill", "shadow", "text", "transform"] as const;
 
 function resolveInspectorStrokeColor(element: SceneElement, targetKind: string | null): string | null {
   if (!shouldPresentNodeStrokeAsActive(element, targetKind)) {
@@ -375,6 +377,7 @@ export function getInspectorDescriptor(
     resolveTarget
   );
   const transformValues = transformContext.values;
+  const latticeScale = axisLatticeScale(resolveFigureCoordinateFrame(snapshot.source, snapshot.parseOptions));
   const strokeColor = normalizeInspectorColorValue(resolveInspectorStrokeColor(element, inlineTarget.targetKind));
   const strokeColorSyntax = resolveColorSyntaxValue(
     resolvedInlineTarget,
@@ -528,7 +531,7 @@ export function getInspectorDescriptor(
               kind: "color",
               id: "adornment-text-color",
               label: "Text color",
-              value: textColor,
+              value: inspectorColorWithOpacity(textColor, element.style.textOpacity),
               syntaxValue: textColorSyntax,
               options: colorOptionsForValue(textColor),
               write: makeSetPropertyWriteTarget(inlineTarget, "text")
@@ -537,7 +540,7 @@ export function getInspectorDescriptor(
               kind: "color",
               id: "adornment-draw-color",
               label: "Draw",
-              value: strokeColor,
+              value: inspectorColorWithOpacity(strokeColor, element.style.strokeOpacity),
               syntaxValue: strokeColorSyntax,
               options: colorOptionsForValue(strokeColor),
               write: makeSetPropertyWriteTarget(inlineTarget, "draw")
@@ -546,9 +549,9 @@ export function getInspectorDescriptor(
               kind: "color",
               id: "adornment-fill-color",
               label: "Fill",
-              value: fillColor,
+              value: inspectorColorWithOpacity(fillColor, element.style.fillOpacity),
               syntaxValue: fillColorSyntax,
-              options: colorOptionsForValue(fillColor),
+              options: colorOptionsForValue(fillColor, true),
               write: makeSetPropertyWriteTarget(inlineTarget, "fill")
             }
           ]
@@ -600,26 +603,22 @@ export function getInspectorDescriptor(
       title: "Transform",
       sourceLevel: "command",
       properties: [
-        {
+        latticeShiftField({
           kind: "number",
           id: "xshift",
           label: "X shift",
-          value: transformValues.xshift,
-          step: 0.1,
-          unit: "pt",
-          defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
+          valuePt: transformValues.xshift,
+          defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.xshift,
           write: makeTransformSetPropertyWriteTarget(inlineTarget, "xshift", transformContext)
-        },
-        {
+        }, latticeScale.x),
+        latticeShiftField({
           kind: "number",
           id: "yshift",
           label: "Y shift",
-          value: transformValues.yshift,
-          step: 0.1,
-          unit: "pt",
-          defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
+          valuePt: transformValues.yshift,
+          defaultPt: DEFAULT_TRANSFORM_INSPECTOR_VALUES.yshift,
           write: makeTransformSetPropertyWriteTarget(inlineTarget, "yshift", transformContext)
-        },
+        }, latticeScale.y),
         {
           kind: "number",
           id: "xscale",
@@ -647,7 +646,16 @@ export function getInspectorDescriptor(
           unit: "deg",
           defaultValue: DEFAULT_TRANSFORM_INSPECTOR_VALUES.rotate,
           write: makeTransformSetPropertyWriteTarget(inlineTarget, "rotate", transformContext)
-        }
+        },
+        ...(["xslant", "yslant"] as const).map((key): InspectorProperty => {
+          const entry = (resolvedInlineTarget?.kind === "found" ? resolvedInlineTarget.target.options?.entries : undefined)?.find((item) => item.kind === "kv" && (item.key === key || item.key === `/tikz/${key}`));
+          const value = entry?.kind === "kv" ? Number(stripEnclosingBraces(entry.valueRaw)) : 0;
+          return {
+            kind: "number", id: key, label: key === "xslant" ? "X shear" : "Y shear",
+            value: Number.isFinite(value) ? value : 0, step: 0.1, defaultValue: 0,
+            write: makeSetPropertyWriteTarget(inlineTarget, key)
+          };
+        })
       ]
     },
     {
@@ -659,7 +667,7 @@ export function getInspectorDescriptor(
           kind: "color",
           id: "stroke-color",
           label: "Color",
-          value: strokeColor,
+          value: inspectorColorWithOpacity(strokeColor, element.style.strokeOpacity),
           syntaxValue: strokeColorSyntax,
           options: colorOptionsForValue(strokeColor),
           write: {
@@ -840,7 +848,7 @@ export function getInspectorDescriptor(
           kind: "color",
           id: "node-text-color",
           label: "Text color",
-          value: textColor,
+          value: inspectorColorWithOpacity(textColor, element.style.textOpacity),
           syntaxValue: textColorSyntax,
           options: colorOptionsForValue(textColor),
           write: makeSetPropertyWriteTarget(inlineTarget, "text")
@@ -902,7 +910,7 @@ export function getInspectorDescriptor(
         kind: "color",
         id: "fill-color",
         label: "Color",
-        value: fillColor,
+        value: inspectorColorWithOpacity(fillColor, element.style.fillOpacity),
         syntaxValue: fillColorSyntax,
         options: colorOptionsForValue(fillColor),
         write: makeSetPropertyWriteTarget(inlineTarget, "fill")
@@ -923,7 +931,7 @@ export function getInspectorDescriptor(
       }
     ];
 
-    if (fillPaintState.mode === "gradient") {
+    if (fillPaintState.mode === "linear-gradient" || fillPaintState.mode === "radial-gradient") {
       fillProperties.push({
         kind: "fillShading",
         id: "fill-shading",
@@ -1294,14 +1302,22 @@ export function getInspectorDescriptor(
         id: "grid",
         title: "Grid",
         sourceLevel: "command",
-        properties: [
+        properties: gridInspectorState.skewed ? [
+          {
+            kind: "text",
+            id: "grid-skewed",
+            label: "Step",
+            value: "Set in the source",
+            write: gridWriteTarget,
+            readOnlyReason: "This figure's lattice is skewed; set grid steps in the source."
+          }
+        ] : [
           {
             kind: "number",
             id: "grid-step",
             label: "Step",
             value: gridInspectorState.step,
             step: 0.1,
-            unit: "cm",
             minExclusive: 0,
             defaultValue: 1,
             clearKeys: uniqueStrings(GRID_STEP_CLEAR_KEYS),
@@ -1313,7 +1329,6 @@ export function getInspectorDescriptor(
             label: "X step",
             value: gridInspectorState.xstep,
             step: 0.1,
-            unit: "cm",
             minExclusive: 0,
             defaultValue: 1,
             clearKeys: uniqueStrings(GRID_XSTEP_CLEAR_KEYS),
@@ -1325,7 +1340,6 @@ export function getInspectorDescriptor(
             label: "Y step",
             value: gridInspectorState.ystep,
             step: 0.1,
-            unit: "cm",
             minExclusive: 0,
             defaultValue: 1,
             clearKeys: uniqueStrings(GRID_YSTEP_CLEAR_KEYS),
@@ -1353,7 +1367,7 @@ export function getInspectorDescriptor(
           kind: "color",
           id: "text-color",
           label: "Color",
-          value: textColor,
+          value: inspectorColorWithOpacity(textColor, element.style.textOpacity),
           syntaxValue: textColorSyntax,
           options: colorOptionsForValue(textColor),
           write: makeSetPropertyWriteTarget(inlineTarget, "text")
@@ -1362,7 +1376,6 @@ export function getInspectorDescriptor(
     });
   }
 
-  // Shadow section
   {
     const shadowLayer = element.style.shadowLayers[0] ?? null;
     const shadowPreset = resolveShadowPreset(
@@ -1791,6 +1804,7 @@ function resolveFillPaintState(
   source: string,
   targetId: string | null,
   style: {
+    fill: string | null;
     shadeEnabled: boolean;
     shading: string;
     fillPattern: ResolvedPattern | null;
@@ -1887,10 +1901,13 @@ function resolveFillPaintState(
     return { mode: "pattern", shading, pattern };
   }
   if (sawShadingOption && shadingActive) {
-    return { mode: "gradient", shading, pattern };
+    return { mode: shading === "radial" ? "radial-gradient" : "linear-gradient", shading, pattern };
   }
   if (shadingActive) {
-    return { mode: "gradient", shading, pattern };
+    return { mode: shading === "radial" ? "radial-gradient" : "linear-gradient", shading, pattern };
+  }
+  if (style.fill == null || style.fill === "none") {
+    return { mode: "none", shading, pattern };
   }
   return { mode: "solid", shading, pattern };
 }
@@ -3176,7 +3193,6 @@ function normalizeElementKind(kind: SceneElement["kind"]): InspectorDescriptor["
 }
 
 function pathSupportsArrowTipEditing(commands: ScenePathCommand[]): boolean {
-  // PGF only applies path arrow tips to open paths with endpoints.
   if (commands.some((command) => command.kind === "Z")) {
     return false;
   }
@@ -3329,4 +3345,13 @@ function canonicalDecorationName(raw: string | null | undefined): string | null 
   }
   const normalized = raw.trim().toLowerCase().replace(/\s+/g, " ");
   return normalized.length > 0 ? normalized : null;
+}
+
+function inspectorColorWithOpacity(value: string | null, opacity: number): string | null {
+  if (!value || value === "none") return value;
+  const color = normalizeColor(value);
+  const hex = /^#([0-9a-f]{6})$/iu.exec(color);
+  if (!hex) return value;
+  const code = Number.parseInt(hex[1], 16);
+  return `rgba(${(code >> 16) & 255},${(code >> 8) & 255},${code & 255},${opacity})`;
 }

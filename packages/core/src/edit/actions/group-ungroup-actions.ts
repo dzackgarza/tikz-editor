@@ -98,7 +98,6 @@ export function applyGroupElementsAction(
     newSource: applied.source,
     patches: applied.patches,
     selectedSourceIds: [groupedScopeId],
-    // Grouping can renumber statement ids; force full recompute path.
     changedSourceIds: []
   };
 }
@@ -157,7 +156,6 @@ export function applyUngroupElementsAction(
     newSource: applied.source,
     patches: applied.patches,
     selectedSourceIds,
-    // Ungrouping can renumber statement ids; force full recompute path.
     changedSourceIds: []
   };
 }
@@ -174,7 +172,7 @@ type GroupReplacement = {
   scopeLocalSpan: Span;
 };
 
-type DependencyConstraint = {
+export type DependencyConstraint = {
   before: string;
   after: string;
 };
@@ -238,7 +236,7 @@ function totalSiblingMovement(
   return movement;
 }
 
-function preservesDependencyOrder(
+export function preservesDependencyOrder(
   expandedOrder: readonly string[],
   constraints: readonly DependencyConstraint[]
 ): boolean {
@@ -259,7 +257,7 @@ function preservesDependencyOrder(
   return true;
 }
 
-function collectSiblingDependencyConstraints(
+export function collectSiblingDependencyConstraints(
   source: string,
   siblingIds: readonly string[],
   parseOptions: EditParseOptions

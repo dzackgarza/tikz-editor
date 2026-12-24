@@ -1,3 +1,5 @@
+import { loadSettings } from "../settings/storage";
+import { documentLockStatements, editActionTouchesLockedElement, reconcileStatementMarks, resolveMarkedElementIds } from "./element-locks";
 import { applyEditAction, PROPERTY_WRITE_CLEANUP_NOOP_REASON } from "tikz-editor/edit/actions";
 import type { EditActionResult } from "tikz-editor/edit/actions";
 import type {
@@ -11,6 +13,7 @@ import type {
 import type { AssistantItem } from "../platform/types";
 import { buildSnapshotEditSourceFingerprint } from "../source-identity";
 import { deriveSingleSourcePatch } from "./source-patch-diff";
+import { withoutEmptyEnvelopes } from "../original-ink";
 import {
   createDocumentSession,
   createInitialWorkspaceState,
@@ -24,42 +27,29 @@ import {
   type WorkspaceSeed
 } from "./workspace-state";
 export { DEFAULT_SOURCE, WORKSPACE_VERSION } from "./workspace-state";
-const FREEHAND_SMOOTHING_MIN_PX = 4;
-const FREEHAND_SMOOTHING_MAX_PX = 32;
-const DEFAULT_FREEHAND_SMOOTHING_PX = 16;
 const DEFAULT_BUCKET_FILL_COLOR = "blue!60";
 const DEFAULT_ADD_SHAPE_PRESET = "rectangle";
 const DEFAULT_ADD_MATRIX_ROWS = 2;
 const DEFAULT_ADD_MATRIX_COLUMNS = 2;
 const DEFAULT_CREATION_STROKE_COLOR = "black";
 const DEFAULT_CREATION_FILL_COLOR = "none";
-const MAX_DEVELOPER_LOGS = 80;
-const MAX_DEVELOPER_LOG_MESSAGE_CHARS = 500;
-const MAX_DEVELOPER_LOG_STRING_CHARS = 1_000;
-const MAX_DEVELOPER_LOG_ARRAY_ITEMS = 20;
-const MAX_DEVELOPER_LOG_OBJECT_KEYS = 24;
-const MAX_DEVELOPER_LOG_DEPTH = 4;
 
 function initialUiState(): WorkspaceEphemeralState {
+  const canvasSettings = loadSettings().canvas;
   return {
-    toolMode: "select",
+    toolMode: "addFreehand",
     canvasTransform: DEFAULT_CANVAS_TRANSFORM,
+    canvasView: null,
+    pendingViewportRestore: null,
     hoveredElementId: null,
     activeCanvasDragKind: null,
     activeSourceScrubSourceId: null,
     activeCanvasTextEditSourceId: null,
-    showGrid: true,
-    showTransparencyGrid: false,
-    snapModes: {
-      grid: true,
-      guides: true,
-      points: true,
-      gaps: true
-    },
-    showRulers: true,
-    showGuides: true,
-    showDocumentBounds: true,
-    freehandSmoothingPx: DEFAULT_FREEHAND_SMOOTHING_PX,
+    showGrid: canvasSettings.showGrid,
+    showTransparencyGrid: canvasSettings.showTransparencyGrid,
+    showRulers: canvasSettings.showRulers,
+    showGuides: canvasSettings.showGuides,
+    showDocumentBounds: canvasSettings.showDocumentBounds,
     bucketFillColor: DEFAULT_BUCKET_FILL_COLOR,
     selectedAddShape: DEFAULT_ADD_SHAPE_PRESET,
     selectedAddMatrixRows: DEFAULT_ADD_MATRIX_ROWS,
@@ -67,13 +57,12 @@ function initialUiState(): WorkspaceEphemeralState {
     creationStrokeColor: DEFAULT_CREATION_STROKE_COLOR,
     creationFillColor: DEFAULT_CREATION_FILL_COLOR,
     fitToContentRequestToken: 0,
-    fitToContentModeActive: true,
+    fitToContentModeActive: false,
     canvasFitToContentScale: null,
     zoomRequestToken: 0,
     zoomRequestDirection: null,
     zoomScaleRequestToken: 0,
     zoomScaleRequestValue: null,
-    canvasStatusHint: null,
     showSourcePanel: true,
     showInspectorPanel: true,
     showObjectsPanel: true,
@@ -100,6 +89,7 @@ function actionLabel(kind: HistoryEntry["kind"]): string {
     case "align": return "Aligned elements";
     case "distribute": return "Distributed elements";
     case "flatten-foreach": return "Flattened foreach";
+    case "freehand-fit": return "Fitted freehand stroke";
   }
 }
 
@@ -107,63 +97,7 @@ function prependDeveloperLog(
   logs: WorkspaceEphemeralState["developerLogs"],
   entry: WorkspaceEphemeralState["developerLogs"][number]
 ): WorkspaceEphemeralState["developerLogs"] {
-  return [compactDeveloperLogEntry(entry), ...logs].slice(0, MAX_DEVELOPER_LOGS);
-}
-
-function compactDeveloperLogEntry(
-  entry: WorkspaceEphemeralState["developerLogs"][number]
-): WorkspaceEphemeralState["developerLogs"][number] {
-  return {
-    ...entry,
-    message: truncateDeveloperLogString(entry.message, MAX_DEVELOPER_LOG_MESSAGE_CHARS),
-    data: entry.data === undefined ? undefined : compactDeveloperLogData(entry.data, 0)
-  };
-}
-
-function compactDeveloperLogData(value: unknown, depth: number): unknown {
-  if (value == null || typeof value === "number" || typeof value === "boolean") {
-    return value;
-  }
-  if (typeof value === "string") {
-    return truncateDeveloperLogString(value, MAX_DEVELOPER_LOG_STRING_CHARS);
-  }
-  if (typeof value === "bigint") {
-    return value.toString();
-  }
-  if (typeof value === "function" || typeof value === "symbol") {
-    return `[${typeof value}]`;
-  }
-  if (depth >= MAX_DEVELOPER_LOG_DEPTH) {
-    return "[truncated]";
-  }
-  if (Array.isArray(value)) {
-    const compacted = value
-      .slice(0, MAX_DEVELOPER_LOG_ARRAY_ITEMS)
-      .map((item) => compactDeveloperLogData(item, depth + 1));
-    if (value.length > MAX_DEVELOPER_LOG_ARRAY_ITEMS) {
-      compacted.push(`[${value.length - MAX_DEVELOPER_LOG_ARRAY_ITEMS} more]`);
-    }
-    return compacted;
-  }
-  if (value instanceof Map) {
-    return compactDeveloperLogData(Object.fromEntries([...value.entries()].slice(0, MAX_DEVELOPER_LOG_OBJECT_KEYS)), depth + 1);
-  }
-  if (value instanceof Set) {
-    return compactDeveloperLogData([...value].slice(0, MAX_DEVELOPER_LOG_ARRAY_ITEMS), depth + 1);
-  }
-  const output: Record<string, unknown> = {};
-  const entries = Object.entries(value as Record<string, unknown>);
-  for (const [key, nested] of entries.slice(0, MAX_DEVELOPER_LOG_OBJECT_KEYS)) {
-    output[key] = compactDeveloperLogData(nested, depth + 1);
-  }
-  if (entries.length > MAX_DEVELOPER_LOG_OBJECT_KEYS) {
-    output.__truncatedKeys = entries.length - MAX_DEVELOPER_LOG_OBJECT_KEYS;
-  }
-  return output;
-}
-
-function truncateDeveloperLogString(value: string, maxChars: number): string {
-  return value.length > maxChars ? `${value.slice(0, maxChars - 3)}...` : value;
+  return [entry, ...logs];
 }
 
 function applyEditWarningToDocument(doc: DocumentSession, message: string | null): DocumentSession {
@@ -199,7 +133,13 @@ function updateDocument(
   if (!current) {
     return workspace;
   }
-  const next = updater(current);
+  let next = updater(current);
+  next = reconcileStatementMarks(current, next);
+  if (next.hiddenStatements.length > 0 && next.selectedElementIds.size > 0) {
+    const hidden = resolveMarkedElementIds(next, next.hiddenStatements);
+    if ([...next.selectedElementIds].some((id) => hidden.has(id)))
+      next = { ...next, selectedElementIds: new Set([...next.selectedElementIds].filter((id) => !hidden.has(id))) };
+  }
   if (next === current) {
     return workspace;
   }
@@ -292,8 +232,8 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       projectedActive.lastEditPatchBaseRevision !== state.lastEditPatchBaseRevision ||
       projectedActive.lastEditWarningMessage !== state.lastEditWarningMessage ||
       projectedActive.lastEditWarningToken !== state.lastEditWarningToken ||
-      projectedActive.history !== state.history ||
-      projectedActive.historyIndex !== state.historyIndex ||
+      projectedActive.lastStep !== state.lastStep ||
+      projectedActive.historyStep !== state.historyStep ||
       projectedActive.selectedElementIds !== state.selectedElementIds ||
       projectedActive.focusedScopeId !== state.focusedScopeId ||
       projectedActive.activeHandleId !== state.activeHandleId
@@ -312,8 +252,8 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       lastEditPatchBaseRevision: state.lastEditPatchBaseRevision,
       lastEditWarningMessage: state.lastEditWarningMessage,
       lastEditWarningToken: state.lastEditWarningToken,
-      history: state.history,
-      historyIndex: state.historyIndex,
+      lastStep: state.lastStep,
+      historyStep: state.historyStep,
       selectedElementIds: state.selectedElementIds,
       focusedScopeId: state.focusedScopeId,
       activeHandleId: state.activeHandleId
@@ -448,8 +388,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         diskRevision: action.diskRevision,
         lastKnownDiskSource: action.source,
         externalChangeStatus: "none",
-        history: [],
-        historyIndex: -1,
+        lastStep: null,
         lastEditChangedSourceIds: null,
         lastEditChangeToken: doc.lastEditChangeToken + 1,
         lastEditPatches: null,
@@ -471,6 +410,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       break;
     }
 
+    case "SOURCE_REPLACED":
     case "CODE_EDITED": {
       const documentId = activeId;
       workspace = updateDocument(workspace, documentId, (doc) => {
@@ -498,8 +438,8 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
             doc.lastEditWarningMessage != null
               ? doc.lastEditWarningToken + 1
               : doc.lastEditWarningToken,
-          history: [],
-          historyIndex: -1,
+          lastStep: null,
+          selectedElementIds: action.type === "SOURCE_REPLACED" ? new Set(action.selectedElementIds) : doc.selectedElementIds,
           activeHandleId: null,
           dirty: action.source !== doc.savedSource,
           externalChangeStatus: doc.externalChangeStatus === "none" ? "none" : doc.externalChangeStatus
@@ -690,23 +630,18 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
             assistantLastSourceRevision: action.revisionToken
           };
         }
-        const truncated = doc.history.slice(0, doc.historyIndex + 1);
         const mergeKey = action.historyMergeKey ?? "assistant-turn";
-        const lastIndex = truncated.length - 1;
-        const lastEntry = truncated.at(lastIndex);
+        const lastEntry = doc.lastStep;
+        const merge = lastEntry?.mergeKey === mergeKey;
         const nextEntry: HistoryEntry = {
           kind: "set-property",
           label: "AI assistant edit",
           mergeKey,
           forward: [],
           backward: [],
-          sourceBefore: lastEntry?.mergeKey === mergeKey ? lastEntry.sourceBefore : doc.source,
+          sourceBefore: merge ? lastEntry.sourceBefore : doc.source,
           sourceAfter: action.source
         };
-        const nextHistory =
-          lastEntry?.mergeKey === mergeKey
-            ? [...truncated.slice(0, -1), nextEntry]
-            : [...truncated, nextEntry];
         return {
           ...doc,
           source: action.source,
@@ -720,8 +655,8 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
             doc.lastEditWarningMessage != null
               ? doc.lastEditWarningToken + 1
               : doc.lastEditWarningToken,
-          history: nextHistory,
-          historyIndex: nextHistory.length - 1,
+          lastStep: nextEntry,
+          historyStep: merge ? doc.historyStep : doc.historyStep + 1,
           activeHandleId: null,
           dirty: action.source !== doc.savedSource,
           assistantLastSourceRevision: action.revisionToken,
@@ -749,10 +684,22 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       if (activeDoc.assistantLockReason) {
         return state;
       }
+      if (editActionTouchesLockedElement(activeDoc, action.action)) {
+        workspace = updateDocument(workspace, documentId, (doc) => applyEditWarningToDocument(doc, "Unlock the layer before editing it."));
+        break;
+      }
+      const gestureEntry = activeDoc.lastStep;
+      const precomputedAgainstGestureBase =
+        action.precomputedAgainstGestureBase === true &&
+        action.precomputedSource != null &&
+        action.historyMergeKey != null &&
+        gestureEntry?.mergeKey === action.historyMergeKey &&
+        gestureEntry.sourceBefore === action.precomputedSource &&
+        gestureEntry.sourceAfter === activeDoc.source;
       let result: EditActionResult;
       if (
         action.precomputedResult != null &&
-        (action.precomputedSource == null || action.precomputedSource === activeDoc.source)
+        (action.precomputedSource == null || action.precomputedSource === activeDoc.source || precomputedAgainstGestureBase)
       ) {
         result = action.precomputedResult;
       } else {
@@ -791,12 +738,18 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         break;
       }
 
+      const sourceWithoutEmptyEnvelopes = withoutEmptyEnvelopes(result.newSource);
+      const removedEmptyEnvelope = sourceWithoutEmptyEnvelopes !== result.newSource;
+      if (removedEmptyEnvelope) result = { ...result, newSource: sourceWithoutEmptyEnvelopes, patches: [] };
+
       const actionWarning = result.kind === "partial" ? result.reason : null;
       const incrementalChangedSourceIds =
         action.action.kind === "movePathAttachedNode"
           ? null
           : (result.changedSourceIds ?? null);
-      const incrementalPatches = result.patches;
+      const incrementalPatches = precomputedAgainstGestureBase || removedEmptyEnvelope
+        ? deriveSingleSourcePatch(activeDoc.source, result.newSource)
+        : result.patches;
 
       if (result.newSource === activeDoc.source) {
         if (actionWarning) {
@@ -826,7 +779,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
           lastEditChangedSourceIds: incrementalChangedSourceIds,
           lastEditChangeToken: doc.lastEditChangeToken + 1,
           lastEditPatches: incrementalPatches,
-          lastEditPatchBaseRevision: incrementalPatches.length > 0 ? doc.sourceRevision : null,
+          lastEditPatchBaseRevision: incrementalPatches && incrementalPatches.length > 0 ? doc.sourceRevision : null,
           lastEditWarningMessage: actionWarning,
           lastEditWarningToken:
             actionWarning != null || doc.lastEditWarningMessage != null
@@ -849,27 +802,20 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         action.action.kind === "positionNodeRelativeTo" || action.action.kind === "convertNodePositionToAbsolute" ? "set-property" :
         action.action.kind === "alignElements" ? "align" :
         action.action.kind === "distributeElements" ? "distribute" :
-        action.action.kind === "reorderElements" ? "reorder" :
+        action.action.kind === "reorderElements" || action.action.kind === "moveIntoScope" ? "reorder" :
         action.action.kind === "flattenForeach" ? "flatten-foreach" :
-        action.action.kind === "groupElements" ? "add-element" :
+        action.action.kind === "groupElements" || action.action.kind === "addLayer" ? "add-element" :
         action.action.kind === "ungroupElements" ? "delete" :
         action.action.kind === "addElement" || action.action.kind === "addNodeAdornment" ? "add-element" :
         action.action.kind === "duplicateElements" || action.action.kind === "pasteStatements" || action.action.kind === "duplicateAdornment" ? "add-element" :
         action.action.kind === "deleteElement" || action.action.kind === "deleteElements" || action.action.kind === "deleteAdornment" ? "delete" :
         "resize";
 
-      const truncated = activeDoc.history.slice(0, activeDoc.historyIndex + 1);
       const mergeKey = action.historyMergeKey;
-      const lastIndex = truncated.length - 1;
-      const lastEntry = truncated.at(lastIndex);
+      const lastEntry = activeDoc.lastStep;
 
-      if (
-        mergeKey &&
-        lastEntry?.mergeKey === mergeKey &&
-        lastEntry.kind === historyKind
-      ) {
-        const nextHistory = [...truncated];
-        nextHistory[lastIndex] = {
+      if (mergeKey && lastEntry?.mergeKey === mergeKey) {
+        const mergedStep: HistoryEntry = {
           ...lastEntry,
           label: actionLabel(historyKind),
           forward: result.patches,
@@ -883,7 +829,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
           lastEditChangedSourceIds: incrementalChangedSourceIds,
           lastEditChangeToken: doc.lastEditChangeToken + 1,
           lastEditPatches: incrementalPatches,
-          lastEditPatchBaseRevision: incrementalPatches.length > 0 ? doc.sourceRevision : null,
+          lastEditPatchBaseRevision: incrementalPatches && incrementalPatches.length > 0 ? doc.sourceRevision : null,
           lastEditWarningMessage: actionWarning,
           lastEditWarningToken:
             actionWarning != null || doc.lastEditWarningMessage != null
@@ -892,8 +838,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
           selectedElementIds: nextSelection,
           focusedScopeId: nextFocusedScopeId,
           activeHandleId: null,
-          history: nextHistory,
-          historyIndex: lastIndex,
+          lastStep: mergedStep,
           dirty: result.newSource !== doc.savedSource
         }));
         break;
@@ -918,7 +863,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         lastEditChangedSourceIds: incrementalChangedSourceIds,
         lastEditChangeToken: doc.lastEditChangeToken + 1,
         lastEditPatches: incrementalPatches,
-        lastEditPatchBaseRevision: incrementalPatches.length > 0 ? doc.sourceRevision : null,
+        lastEditPatchBaseRevision: incrementalPatches && incrementalPatches.length > 0 ? doc.sourceRevision : null,
         lastEditWarningMessage: actionWarning,
         lastEditWarningToken:
           actionWarning != null || doc.lastEditWarningMessage != null
@@ -927,9 +872,49 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         selectedElementIds: nextSelection,
         focusedScopeId: nextFocusedScopeId,
         activeHandleId: null,
-        history: [...truncated, entry],
-        historyIndex: truncated.length,
+        lastStep: entry,
+        historyStep: doc.historyStep + 1,
         dirty: result.newSource !== doc.savedSource
+      }));
+      break;
+    }
+
+    case "REPLACE_FREEHAND_RESULT": {
+      const doc = readDocument(workspace.documents, activeId);
+      if (!doc || doc.assistantLockReason || doc.sourceRevision !== action.expectedSourceRevision) {
+        return state;
+      }
+      const index = action.from;
+      if (index < 0 || doc.source.slice(index, index + action.before.length) !== action.before || action.before === action.after) {
+        return state;
+      }
+      const nextSource = doc.source.slice(0, index) + action.after + doc.source.slice(index + action.before.length);
+      const entry: HistoryEntry = {
+        kind: "freehand-fit",
+        mergeKey: action.historyMergeKey,
+        label: action.historyLabel ?? actionLabel("freehand-fit"),
+        forward: [],
+        backward: [],
+        sourceBefore: doc.source,
+        sourceAfter: nextSource,
+        selectedElementIdsBefore: [...doc.selectedElementIds],
+        selectedElementIdsAfter: [...doc.selectedElementIds]
+      };
+      const previous = doc.lastStep;
+      const merge = action.historyMergeKey != null && previous?.mergeKey === action.historyMergeKey && previous.sourceAfter === doc.source;
+      workspace = updateDocument(workspace, activeId, (current) => ({
+        ...current,
+        source: nextSource,
+        sourceRevision: current.sourceRevision + 1,
+        lastEditChangedSourceIds: null,
+        lastEditChangeToken: current.lastEditChangeToken + 1,
+        lastEditPatches: [{ oldSpan: { from: index, to: index + action.before.length }, newSpan: { from: index, to: index + action.after.length }, replacement: action.after }],
+        lastEditPatchBaseRevision: current.sourceRevision,
+        lastEditWarningMessage: null,
+        lastStep: merge ? { ...entry, sourceBefore: previous.sourceBefore, selectedElementIdsBefore: previous.selectedElementIdsBefore } : entry,
+        historyStep: merge ? current.historyStep : current.historyStep + 1,
+        activeHandleId: null,
+        dirty: nextSource !== current.savedSource
       }));
       break;
     }
@@ -963,67 +948,24 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       break;
     }
 
-    case "UNDO": {
-      const doc = readDocument(workspace.documents, activeId);
-      if (!doc || doc.historyIndex < 0) {
-        return state;
-      }
-      const entry = doc.history.at(doc.historyIndex);
-      if (!entry) {
-        return state;
-      }
-      workspace = updateDocument(workspace, activeId, (current) => ({
-        ...current,
-        source: entry.sourceBefore,
-        sourceRevision: current.sourceRevision + 1,
-        lastEditChangedSourceIds: null,
-        lastEditChangeToken: current.lastEditChangeToken + 1,
-        lastEditPatches: null,
-        lastEditPatchBaseRevision: null,
-        lastEditWarningMessage: null,
-        lastEditWarningToken:
-          current.lastEditWarningMessage != null
-            ? current.lastEditWarningToken + 1
-            : current.lastEditWarningToken,
-        historyIndex: current.historyIndex - 1,
-        selectedElementIds: entry.selectedElementIdsBefore
-          ? new Set(entry.selectedElementIdsBefore)
-          : current.selectedElementIds,
-        activeHandleId: null,
-        dirty: entry.sourceBefore !== current.savedSource
-      }));
+    case "SET_STATEMENT_MARK": {
+      const field = action.mark === "locked" ? "lockedStatements" : "hiddenStatements";
+      workspace = updateDocument(workspace, activeId, (doc) => {
+        if (doc.snapshot.source !== doc.source) return doc;
+        const statement = documentLockStatements(doc).find((entry) => entry.id === action.id);
+        if (!statement) return doc;
+        const text = doc.source.slice(statement.span.from, statement.span.to);
+        const remaining = doc[field].filter((entry) => entry.from !== statement.span.from || entry.to !== statement.span.to);
+        return { ...doc, [field]: action.on ? [...remaining, { ...statement.span, text }] : remaining };
+      });
       break;
     }
 
-    case "REDO": {
-      const doc = readDocument(workspace.documents, activeId);
-      if (!doc || doc.historyIndex >= doc.history.length - 1) {
-        return state;
-      }
-      const entry = doc.history.at(doc.historyIndex + 1);
-      if (!entry) {
-        return state;
-      }
-      workspace = updateDocument(workspace, activeId, (current) => ({
-        ...current,
-        source: entry.sourceAfter,
-        sourceRevision: current.sourceRevision + 1,
-        lastEditChangedSourceIds: null,
-        lastEditChangeToken: current.lastEditChangeToken + 1,
-        lastEditPatches: null,
-        lastEditPatchBaseRevision: null,
-        lastEditWarningMessage: null,
-        lastEditWarningToken:
-          current.lastEditWarningMessage != null
-            ? current.lastEditWarningToken + 1
-            : current.lastEditWarningToken,
-        historyIndex: current.historyIndex + 1,
-        selectedElementIds: entry.selectedElementIdsAfter
-          ? new Set(entry.selectedElementIdsAfter)
-          : current.selectedElementIds,
-        activeHandleId: null,
-        dirty: entry.sourceAfter !== current.savedSource
-      }));
+    case "RESTORE_STATEMENT_MARKS": {
+      workspace = updateDocument(workspace, activeId, (doc) => {
+        const holds = (mark: { from: number; to: number; text: string }) => doc.source.slice(mark.from, mark.to) === mark.text;
+        return { ...doc, lockedStatements: action.locked.filter(holds), hiddenStatements: action.hidden.filter(holds) };
+      });
       break;
     }
 
@@ -1094,8 +1036,16 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       ui = { ...ui, toolMode: action.mode };
       break;
 
+    case "RESTORE_CANVAS_VIEWPORT":
+      ui = { ...ui, pendingViewportRestore: action.restore };
+      break;
+
     case "SET_CANVAS_TRANSFORM":
       ui = { ...ui, canvasTransform: action.transform };
+      break;
+
+    case "SET_CANVAS_VIEW":
+      ui = { ...ui, canvasView: action.view };
       break;
 
     case "SET_HOVERED_ELEMENT":
@@ -1107,16 +1057,6 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       if (ui.activeCanvasDragKind === action.kind) return state;
       ui = { ...ui, activeCanvasDragKind: action.kind };
       break;
-
-    case "SET_FREEHAND_SMOOTHING": {
-      const nextValue = Math.max(
-        FREEHAND_SMOOTHING_MIN_PX,
-        Math.min(FREEHAND_SMOOTHING_MAX_PX, Math.round(action.value))
-      );
-      if (ui.freehandSmoothingPx === nextValue) return state;
-      ui = { ...ui, freehandSmoothingPx: nextValue };
-      break;
-    }
 
     case "SET_BUCKET_FILL_COLOR": {
       const nextValue = action.value.trim().toLowerCase();
@@ -1182,16 +1122,6 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       }
       break;
 
-    case "TOGGLE_SNAP_MODE":
-      ui = {
-        ...ui,
-        snapModes: {
-          ...ui.snapModes,
-          [action.mode]: !ui.snapModes[action.mode]
-        }
-      };
-      break;
-
     case "REQUEST_FIT_TO_CONTENT":
       ui = { ...ui, fitToContentRequestToken: ui.fitToContentRequestToken + 1 };
       break;
@@ -1225,11 +1155,6 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         zoomScaleRequestToken: ui.zoomScaleRequestToken + 1,
         zoomScaleRequestValue: action.scale
       };
-      break;
-
-    case "SET_CANVAS_STATUS_HINT":
-      if (ui.canvasStatusHint === action.hint) return state;
-      ui = { ...ui, canvasStatusHint: action.hint };
       break;
 
     case "SYNC_LAYOUT_STATE":

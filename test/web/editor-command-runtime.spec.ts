@@ -62,8 +62,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(["path:0"]),
-        historyIndex: 0,
-        historyLength: 2,
         showGrid: true,
         showTransparencyGrid: false,
         showDocumentBounds: true
@@ -78,11 +76,11 @@ describe("editor-command-runtime", () => {
     expect(runtime.bindings[APP_MENU_COMMAND_IDS.PATH_REVERSE].enabled).toBe(true);
     expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_GRID].checked).toBe(true);
     expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_TRANSPARENCY_GRID].checked).toBe(false);
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_INFINITE_CANVAS].checked).toBe(false);
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GRID].checked).toBe(true);
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GUIDES].checked).toBe(true);
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_POINTS].checked).toBe(true);
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_GAPS].checked).toBe(true);
+    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_OUTPUT_BOUNDS].checked).toBe(true);
+    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAPPING].checked).toBe(true);
+    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_LATTICE_LOCK].checked).toBe(true);
+    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECTS].checked).toBe(true);
+    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT].checked).toBe(true);
   });
 
   it("enables Check for Updates when platform updater support is available", () => {
@@ -157,60 +155,50 @@ describe("editor-command-runtime", () => {
     expect(onRequestQuitApp).toHaveBeenCalledTimes(1);
   });
 
-  it("dispatches per-mode snap toggles", () => {
+  it("toggles the object and alignment snapping rules as canvas settings", () => {
     const dispatch = vi.fn<(action: EditorAction) => void>();
+    const updateCanvasSettings = vi.fn();
     const rendered = renderTikzToSvg(SOURCE);
     const runtime = createEditorCommandRuntime(
       makeInput({
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        snapModes: {
-          grid: false,
-          guides: true,
-          points: false,
-          gaps: true
-        }
+        snapObjects: false,
+        snapAlignment: true,
+        updateCanvasSettings
       })
     );
 
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GRID].checked).toBe(false);
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_POINTS].checked).toBe(false);
+    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECTS].checked).toBe(false);
+    expect(runtime.bindings[APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT].checked).toBe(true);
 
+    expect(runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECTS, "menu")).toBe(true);
+    expect(updateCanvasSettings).toHaveBeenCalledWith({ snapObjects: true });
+    expect(runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT, "menu")).toBe(true);
+    expect(updateCanvasSettings).toHaveBeenCalledWith({ snapAlignment: false });
     expect(runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_TRANSPARENCY_GRID, "menu")).toBe(true);
     expect(dispatch).toHaveBeenCalledWith({ type: "TOGGLE_CANVAS_AID", aid: "transparencyGrid" });
-    expect(runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_INFINITE_CANVAS, "menu")).toBe(true);
+    expect(runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_OUTPUT_BOUNDS, "menu")).toBe(true);
     expect(dispatch).toHaveBeenCalledWith({ type: "TOGGLE_CANVAS_AID", aid: "documentBounds" });
-    expect(runtime.runCommand(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GUIDES, "menu")).toBe(true);
-    expect(dispatch).toHaveBeenCalledWith({ type: "TOGGLE_SNAP_MODE", mode: "guides" });
   });
 
-  it("treats fit to content as a checked toggle", () => {
+  it("requests a fit each time Fit to Content runs", () => {
     const dispatch = vi.fn<(action: EditorAction) => void>();
     const rendered = renderTikzToSvg(SOURCE);
-    const inactiveRuntime = createEditorCommandRuntime(
-      makeInput({
-        dispatch,
-        snapshot: makeSnapshot(rendered),
-        selectedElementIds: new Set(),
-        fitToContentModeActive: false
-      })
-    );
-    expect(inactiveRuntime.bindings[APP_MENU_COMMAND_IDS.FIT_TO_CONTENT].checked).toBe(false);
-    expect(inactiveRuntime.runCommand(APP_MENU_COMMAND_IDS.FIT_TO_CONTENT, "menu")).toBe(true);
-    expect(dispatch).toHaveBeenLastCalledWith({ type: "REQUEST_FIT_TO_CONTENT" });
-
-    const activeRuntime = createEditorCommandRuntime(
-      makeInput({
-        dispatch,
-        snapshot: makeSnapshot(rendered),
-        selectedElementIds: new Set(),
-        fitToContentModeActive: true
-      })
-    );
-    expect(activeRuntime.bindings[APP_MENU_COMMAND_IDS.FIT_TO_CONTENT].checked).toBe(true);
-    expect(activeRuntime.runCommand(APP_MENU_COMMAND_IDS.FIT_TO_CONTENT, "menu")).toBe(true);
-    expect(dispatch).toHaveBeenLastCalledWith({ type: "SET_FIT_TO_CONTENT_MODE", active: false });
+    for (const fitToContentModeActive of [false, true]) {
+      const runtime = createEditorCommandRuntime(
+        makeInput({
+          dispatch,
+          snapshot: makeSnapshot(rendered),
+          selectedElementIds: new Set(),
+          fitToContentModeActive
+        })
+      );
+      expect(runtime.bindings[APP_MENU_COMMAND_IDS.FIT_TO_CONTENT].checked).toBeUndefined();
+      expect(runtime.runCommand(APP_MENU_COMMAND_IDS.FIT_TO_CONTENT, "menu")).toBe(true);
+      expect(dispatch).toHaveBeenLastCalledWith({ type: "REQUEST_FIT_TO_CONTENT" });
+    }
   });
 
   it("routes rotate-left through grouped transform edits", () => {
@@ -226,8 +214,6 @@ describe("editor-command-runtime", () => {
         source,
         snapshot: makeSnapshot(rendered, source),
         selectedElementIds: new Set(["path:0"]),
-        historyIndex: 0,
-        historyLength: 1
       })
     );
 
@@ -319,19 +305,22 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(["path:0"]),
-        historyIndex: 0,
-        historyLength: 1
       })
     );
+
+    const host = new EventTarget();
+    const undoRequests = vi.fn();
+    host.addEventListener("tikz-embed-undo-request", undoRequests);
+    vi.stubGlobal("window", host);
 
     const ranMenu = runtime.runCommand(APP_MENU_COMMAND_IDS.UNDO, "menu");
     const ranShortcut = runtime.runCommand(APP_MENU_COMMAND_IDS.UNDO, "shortcut");
 
     expect(ranMenu).toBe(true);
     expect(ranShortcut).toBe(true);
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    expect(dispatch).toHaveBeenNthCalledWith(1, { type: "UNDO" });
-    expect(dispatch).toHaveBeenNthCalledWith(2, { type: "UNDO" });
+    expect(undoRequests).toHaveBeenCalledTimes(2);
+    expect(dispatch).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it("disables commands when prerequisites are missing", () => {
@@ -342,15 +331,12 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: -1,
-        historyLength: 0
       })
     );
 
-    expect(runtime.bindings[APP_MENU_COMMAND_IDS.UNDO].enabled).toBe(false);
     expect(runtime.bindings[APP_MENU_COMMAND_IDS.COPY].enabled).toBe(false);
     expect(runtime.bindings[APP_MENU_COMMAND_IDS.PASTE].enabled).toBe(true);
-    expect(runtime.runCommand(APP_MENU_COMMAND_IDS.UNDO, "shortcut")).toBe(false);
+    expect(runtime.runCommand(APP_MENU_COMMAND_IDS.COPY, "shortcut")).toBe(false);
     expect(dispatch).not.toHaveBeenCalled();
   });
 
@@ -872,8 +858,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: -1,
-        historyLength: 0
       })
     );
 
@@ -891,8 +875,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: -1,
-        historyLength: 0
       })
     );
 
@@ -954,8 +936,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: 0,
-        historyLength: 1
       })
     );
 
@@ -1065,8 +1045,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: -1,
-        historyLength: 0,
         onOpenExample
       })
     );
@@ -1088,8 +1066,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: 0,
-        historyLength: 1,
         onOpenSvgExport,
         onOpenPngExport
       })
@@ -1111,8 +1087,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: 0,
-        historyLength: 1,
         onOpenSvgExport
       })
     );
@@ -1139,8 +1113,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: 0,
-        historyLength: 1
       })
     );
 
@@ -1176,8 +1148,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: 0,
-        historyLength: 1
       })
     );
 
@@ -1230,8 +1200,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: 0,
-        historyLength: 1
       })
     );
 
@@ -1278,8 +1246,6 @@ describe("editor-command-runtime", () => {
         dispatch,
         snapshot: makeSnapshot(rendered),
         selectedElementIds: new Set(),
-        historyIndex: 0,
-        historyLength: 1
       })
     );
 
@@ -1325,12 +1291,14 @@ function makeInput({
   snapshot,
   selectedElementIds,
   activeHandleId = null,
-  historyIndex,
-  historyLength,
   fitToContentModeActive = false,
   showGrid = false,
   showTransparencyGrid = false,
-  snapModes = { grid: true, guides: true, points: true, gaps: true },
+  snapping = true,
+  latticeLock = true,
+  constrainGeometry = false,
+  snapObjects = true,
+  snapAlignment = true,
   showRulers = true,
   showGuides = true,
   showDocumentBounds = true,
@@ -1361,17 +1329,14 @@ function makeInput({
   snapshot: ReturnType<typeof makeSnapshot>;
   selectedElementIds: ReadonlySet<string>;
   activeHandleId?: string | null;
-  historyIndex?: number;
-  historyLength?: number;
   fitToContentModeActive?: boolean;
   showGrid?: boolean;
   showTransparencyGrid?: boolean;
-  snapModes?: {
-    grid: boolean;
-    guides: boolean;
-    points: boolean;
-    gaps: boolean;
-  };
+  snapping?: boolean;
+  latticeLock?: boolean;
+  constrainGeometry?: boolean;
+  snapObjects?: boolean;
+  snapAlignment?: boolean;
   showRulers?: boolean;
   showGuides?: boolean;
   showDocumentBounds?: boolean;
@@ -1383,7 +1348,7 @@ function makeInput({
   showAssistantPanel?: boolean;
   showDevPanel?: boolean;
   snapHapticsEnabled?: boolean;
-  updateCanvasSettings?: (patch: { snapHapticsEnabled?: boolean }) => void;
+  updateCanvasSettings?: (patch: { snapHapticsEnabled?: boolean; snapObjects?: boolean; snapAlignment?: boolean }) => void;
   onOpenExample?: () => void;
   onOpenSvgExport?: (svgResult: ReturnType<typeof renderTikzToSvg>["svg"]) => void;
   onOpenPngExport?: (svgResult: ReturnType<typeof renderTikzToSvg>["svg"]) => void;
@@ -1407,8 +1372,6 @@ function makeInput({
     toolMode: "select" as const,
     selectedElementIds,
     activeHandleId,
-    historyIndex: historyIndex ?? -1,
-    historyLength: historyLength ?? 0,
     activeDocumentId: "doc-1",
     tabCount: 1,
     dirty: false,
@@ -1418,7 +1381,11 @@ function makeInput({
     assistantAvailable: true,
     showGrid,
     showTransparencyGrid,
-    snapModes,
+    snapping,
+    latticeLock,
+    constrainGeometry,
+    snapObjects,
+    snapAlignment,
     snapHapticsEnabled,
     showRulers,
     showGuides,

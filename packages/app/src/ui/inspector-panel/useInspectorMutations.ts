@@ -136,6 +136,12 @@ export function useInspectorMutations(dispatch: (action: EditorAction) => void) 
         clearKeys: [...clearKeySet]
       };
     }
+    if (write.key === "fill" && nextValue === "none") {
+      return {
+        value: "none",
+        clearKeys: ["pattern", "pattern color", "shade", "shading", "top color", "bottom color", "left color", "right color", "inner color", "outer color", "ball color", "middle color", "lower left", "upper left", "upper right", "lower right", "shading angle"]
+      };
+    }
     if (nextValue === "none" && write.clearOnNoneKeys) {
       return {
         value: "",

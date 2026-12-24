@@ -1,5 +1,5 @@
 import type { PathStatement, Statement } from "../ast/types.js";
-import { parseTikz, type ParseTikzResult } from "../parser/index.js";
+import { createIncrementalParseSession, parseTikz, type ParseTikzResult } from "../parser/index.js";
 import {
   resolveFigurePropertyTargetFromParseResult,
   resolvePropertyTargetFromParseResult,
@@ -28,7 +28,7 @@ type EditAnalysisCache = {
   source: string;
   activeFigureId: string | null | undefined;
   parseResult: ParseTikzResult;
-  statementSnapshot: StatementSnapshot;
+  statementSnapshot: StatementSnapshot | null;
   propertyTargetCache: Map<string, PropertyTargetResolution>;
   pathStatementCache: Map<string, PathStatement | null>;
   figureTargetCache: PropertyTargetResolution | null;
@@ -47,10 +47,15 @@ export type EditAnalysisSession = {
 
 export function createEditAnalysisSession(): EditAnalysisSession {
   let cached: EditAnalysisCache | null = null;
-  // Keep the previous entry so that callers with a slightly stale source
-  // (e.g. snapshot.source that hasn't caught up to the latest edit) still
-  // get a cache hit instead of triggering a redundant full parse.
   let previous: EditAnalysisCache | null = null;
+  const appendable = createIncrementalParseSession();
+  const keepForAppend = (parseResult: ParseTikzResult, activeFigureId: string | null | undefined): void => {
+    appendable.prime(parseResult, {
+      activeFigureId: activeFigureId ?? parseResult.activeFigureId,
+      includeContextDefinitions: true,
+      shareFigure: true
+    });
+  };
 
   const lookup = (source: string, activeFigureId: string | null | undefined): EditAnalysisCache | null => {
     if (cached?.source === source && cached.activeFigureId === activeFigureId) {
@@ -75,11 +80,15 @@ export function createEditAnalysisSession(): EditAnalysisSession {
     if (hit) {
       return hit.view;
     }
-    const parseResult = parseTikz(source, {
+    const appended = appendable.append({ source, activeFigureId, includeContextDefinitions: true });
+    const parseResult = appended?.parse ?? parseTikz(source, {
       recover: true,
       activeFigureId,
       includeContextDefinitions: true
     });
+    if (!appended) {
+      keepForAppend(parseResult, activeFigureId);
+    }
     const entry = createCache(source, parseResult, activeFigureId);
     store(entry);
     return entry.view;
@@ -95,12 +104,14 @@ export function createEditAnalysisSession(): EditAnalysisSession {
       }
       const entry = createCache(source, parse, activeFigureId);
       store(entry);
+      keepForAppend(parse, activeFigureId);
       return entry.view;
     },
     ensure,
     reset() {
       cached = null;
       previous = null;
+      appendable.reset();
     }
   };
 }
@@ -110,7 +121,6 @@ function createCache(
   parseResult: ParseTikzResult,
   activeFigureId: string | null | undefined
 ): EditAnalysisCache {
-  const statementSnapshot = buildStatementSnapshotFromStatements(source, parseResult.figure.body);
   const propertyTargetCache = new Map<string, PropertyTargetResolution>();
   const pathStatementCache = new Map<string, PathStatement | null>();
 
@@ -118,7 +128,7 @@ function createCache(
     source,
     activeFigureId,
     parseResult,
-    statementSnapshot,
+    statementSnapshot: null,
     propertyTargetCache,
     pathStatementCache,
     figureTargetCache: null,
@@ -129,7 +139,10 @@ function createCache(
     source,
     activeFigureId,
     parseResult,
-    statementSnapshot,
+    get statementSnapshot(): StatementSnapshot {
+      cache.statementSnapshot ??= buildStatementSnapshotFromStatements(source, parseResult.figure.body);
+      return cache.statementSnapshot;
+    },
     resolvePropertyTarget(elementId: string): PropertyTargetResolution {
       const cachedResolution = propertyTargetCache.get(elementId);
       if (cachedResolution) {

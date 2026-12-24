@@ -1,3 +1,6 @@
+import { APP_MENU_COMMAND_IDS } from "../../app-menu";
+import { SHORTCUT_COMMANDS, matchesCommand, isShortcutCommandInScope } from "../../settings/keybindings";
+import { useSettingsStore } from "../../settings/useSettingsStore";
 import {
   useCallback,
   type MutableRefObject,
@@ -68,6 +71,7 @@ export type UseCanvasKeyboardClipboardArgs = {
   closeTextEditingSession: () => void;
   setMarqueeDraft: StateSetter<Extract<DragState, { kind: "marquee" }> | null>;
   selectedElementIds: ReadonlySet<string>;
+  activeHandleId: string | null;
   applyActionWithFeedback: ApplyActionWithFeedbackFn;
   snapshot: CanvasSnapshot;
   source: string;
@@ -149,6 +153,7 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
     closeTextEditingSession,
     setMarqueeDraft,
     selectedElementIds,
+    activeHandleId,
     applyActionWithFeedback,
     snapshot,
     source,
@@ -173,6 +178,9 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
       ) {
         return;
       }
+
+      const overrides = useSettingsStore.getState().settings.keybindings;
+      const hasAssignedCommand = SHORTCUT_COMMANDS.some(command => isShortcutCommandInScope(command, platform.id === "zettlr-embed") && matchesCommand(command.id, event, overrides));
 
       if (event.key === "Escape" && contextMenuState) {
         setContextMenuState(null);
@@ -229,7 +237,7 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
         return;
       }
 
-      if (event.key === "Enter" && toolMode === "addPath") {
+      if (event.key === "Enter" && toolMode === "addPath" && !hasAssignedCommand) {
         finalizePathDraft(false);
         setWarning(null);
         event.preventDefault();
@@ -237,10 +245,7 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
       }
 
       if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.shiftKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "z" &&
+        matchesCommand(APP_MENU_COMMAND_IDS.UNDO, event, useSettingsStore.getState().settings.keybindings) &&
         undoTransientCanvasStep()
       ) {
         setWarning(null);
@@ -249,7 +254,18 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
         return;
       }
 
-      if ((event.key === "Delete" || event.key === "Backspace") && selectedElementIds.size > 0) {
+      if (matchesCommand(APP_MENU_COMMAND_IDS.DELETE, event, useSettingsStore.getState().settings.keybindings) && selectedElementIds.size > 0) {
+        const activeHandle = snapshot.editHandles.find((handle) => handle.id === activeHandleId);
+        if (selectedElementIds.size === 1 && activeHandle?.kind === "path-point" &&
+          selectedElementIds.has(activeHandle.sourceRef.sourceId)) {
+          applyActionWithFeedback({
+            kind: "deletePathPoint",
+            elementId: activeHandle.sourceRef.sourceId,
+            handleId: activeHandle.id
+          });
+          event.preventDefault();
+          return;
+        }
         const didDelete = deleteSelection({
           source,
           snapshotSource: snapshot.source,
@@ -263,6 +279,8 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
         }
         return;
       }
+
+      if (hasAssignedCommand) return;
 
       let axis: "x" | "y" | null = null;
       let direction: -1 | 1 = 1;
@@ -351,6 +369,7 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
     [
       NUDGE_STEP_PT,
       NUDGE_STEP_SHIFT_PT,
+      activeHandleId,
       applyActionWithFeedback,
       contextMenuState,
       dispatch,
@@ -440,7 +459,6 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
               }
             }
           } catch (error) {
-            // Fall through to existing dataTransfer/system fallback.
             logClipboardImportDebug("Desktop custom TikZ clipboard read failed; falling back to standard paste data.", error);
           }
         }
@@ -481,7 +499,6 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
               return;
             }
           } catch (error) {
-            // Fall through to existing warning behavior.
             logClipboardImportDebug("PowerPoint clipboard import failed before conversion completed.", error);
           }
         }
@@ -522,7 +539,6 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
               return;
             }
           } catch (error) {
-            // Fall through to existing warning behavior.
             logClipboardImportDebug("SVG clipboard import failed before conversion completed.", error);
           }
         }
@@ -555,7 +571,6 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
               return;
             }
           } catch (error) {
-            // Fall through to existing warning behavior.
             logClipboardImportDebug("Keynote clipboard import failed before conversion completed.", error);
           }
         }

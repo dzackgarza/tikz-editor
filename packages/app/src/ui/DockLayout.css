@@ -1,8 +1,105 @@
-/* ── FlexLayout theme overrides ─────────────────────────────────────────────── */
-/* Built on top of flexlayout-react/style/gray.css imported in DockLayout.tsx  */
+
+.dock-layout,
+.embed-dock-layout {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.embed-inspector {
+  position: absolute;
+  top: calc(var(--rail-inset-top) + 8px);
+  right: calc(var(--rail-inset-right) + 8px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(280px, calc(100% - 16px - var(--rail-inset-left) - var(--rail-inset-right)));
+  height: min(600px, 70%);
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-pane);
+  box-shadow: 0 8px 30px color-mix(in srgb, black 24%, transparent);
+  overflow: hidden;
+}
+
+.embed-inspector[data-placement="sheet"] {
+  top: auto;
+  left: calc(var(--rail-inset-left) + 8px);
+  right: calc(var(--rail-inset-right) + 8px);
+  bottom: calc(max(var(--rail-inset-bottom), var(--keyboard-inset-bottom)) + 8px);
+  width: auto;
+  height: calc(50% - var(--rail-inset-bottom) - 48px);
+  max-height: calc(100% - var(--rail-inset-top) - max(var(--rail-inset-bottom), var(--keyboard-inset-bottom)) - 56px);
+  border-radius: 16px 16px 12px 12px;
+}
+
+.embed-inspector[data-placement="sheet"][data-detent="large"] {
+  height: min(72vh, calc(100% - var(--rail-inset-top) - max(var(--rail-inset-bottom), var(--keyboard-inset-bottom)) - 24px));
+}
+
+.embed-inspector-grabber {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 8px 0 0;
+  border: 0;
+  background: transparent;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.embed-inspector-grabber-pill {
+  width: 36px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+.embed-inspector-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-header);
+}
+
+.embed-inspector-header h2 {
+  flex: 1;
+  margin: 0;
+  color: var(--text);
+  font: 600 15px var(--font-ui);
+}
+
+.embed-inspector-header button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 14px var(--font-ui);
+  cursor: pointer;
+}
+
+
+.embed-inspector-header .embed-inspector-close {
+  font-size: 24px;
+}
+
+.embed-inspector-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
 
 .flexlayout__layout {
-  /* Map to app design tokens */
   --color-text: var(--text);
   --color-background: var(--bg-pane);
   --color-base: var(--bg-pane);
@@ -36,7 +133,6 @@
   --font-family: var(--font-ui);
 }
 
-/* Compact tab strip */
 .flexlayout__tabset_tabbar_outer {
   height: 24px !important;
   min-height: 24px !important;
@@ -105,7 +201,6 @@
   padding: 0 4px !important;
 }
 
-/* Splitter styling */
 .flexlayout__splitter {
   background-color: var(--border) !important;
 }
@@ -114,22 +209,18 @@
   background-color: var(--accent) !important;
 }
 
-/* Tab content fills its container */
 .flexlayout__tab {
   overflow: auto;
 }
 
-/* Remove the border radius that gray theme adds */
 .flexlayout__tabset {
   border-radius: 0 !important;
 }
 
-/* Ensure panels fill their tab area */
 .flexlayout__tab > div:first-child {
   height: 100%;
 }
 
-/* Maximize/close button styling */
 .flexlayout__tab_toolbar_button {
   color: var(--text-muted) !important;
   -webkit-user-select: none;
@@ -150,7 +241,6 @@
   user-select: none !important;
 }
 
-/* Remove gray-theme gradients/shadows so all panel headers match Source style */
 .flexlayout__tabset-selected,
 .flexlayout__tabset-maximized {
   background-image: none !important;
@@ -160,15 +250,11 @@
   box-shadow: none !important;
 }
 
-/* Edge dock indicators */
 .flexlayout__edge_rect {
   border-color: var(--accent) !important;
 }
 
-/* Dark mode support — FlexLayout variables automatically inherit from
-   our CSS custom properties which already change in [data-color-scheme="dark"] */
 
-/* Mobile: hide the layout and show a fallback (handled by parent) */
 @media (max-width: 768px) {
   .flexlayout__layout {
     --font-size: 13px;

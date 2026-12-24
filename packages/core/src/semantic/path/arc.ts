@@ -5,7 +5,8 @@ import { splitAllAtTopLevel } from "../../domains/coordinates/parse.js";
 import type { PathOptionItem } from "../../ast/types.js";
 import type { DiagnosticPushFn, ArcParameters, PlacementSegment } from "./types.js";
 import { coordinateInner, toRadians } from "./shared.js";
-import { parseLength } from "../coords/parse-length.js";
+import { normalizeOptionValue } from "../style/option-utils.js";
+import { parseLength, parseQuantityExpression } from "../coords/parse-length.js";
 import type { MacroBinding, MacroExpansionTraceEvent } from "../../macros/index.js";
 import type { ResolvedStyle, ScenePathCommand } from "../types.js";
 import { applyMatrixToVector } from "../transform.js";
@@ -36,18 +37,18 @@ export function extractArcParameters(
       continue;
     }
     if (entry.key === "start angle") {
-      const parsed = Number(expandPathMacroBindings(entry.valueRaw, macroBindings, macroTraceCollector));
-      if (Number.isFinite(parsed)) {
+      const parsed = parseQuantityExpression(normalizeOptionValue(expandPathMacroBindings(entry.valueRaw, macroBindings, macroTraceCollector)))?.value;
+      if (parsed != null && Number.isFinite(parsed)) {
         startAngle = parsed;
       }
     } else if (entry.key === "end angle") {
-      const parsed = Number(expandPathMacroBindings(entry.valueRaw, macroBindings, macroTraceCollector));
-      if (Number.isFinite(parsed)) {
+      const parsed = parseQuantityExpression(normalizeOptionValue(expandPathMacroBindings(entry.valueRaw, macroBindings, macroTraceCollector)))?.value;
+      if (parsed != null && Number.isFinite(parsed)) {
         endAngle = parsed;
       }
     } else if (entry.key === "delta angle") {
-      const parsed = Number(expandPathMacroBindings(entry.valueRaw, macroBindings, macroTraceCollector));
-      if (Number.isFinite(parsed)) {
+      const parsed = parseQuantityExpression(normalizeOptionValue(expandPathMacroBindings(entry.valueRaw, macroBindings, macroTraceCollector)))?.value;
+      if (parsed != null && Number.isFinite(parsed)) {
         deltaAngle = parsed;
       }
     } else if (entry.key === "radius") {

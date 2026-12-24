@@ -30,6 +30,7 @@ export type ParseTikzOptions = {
   activeFigureId?: string | null;
   includeContextDefinitions?: boolean;
   nodeTextValidator?: (context: NodeTextValidationContext) => NodeTextValidationIssue | null;
+  firstStatementIndex?: number;
 };
 
 export type ParseTikzResult = {
@@ -40,6 +41,7 @@ export type ParseTikzResult = {
   activeFigureId: string | null;
   diagnostics: Diagnostic[];
   features: typeof FeatureFlags;
+  nextStatementIndex?: number;
 };
 
 export function parseTikz(input: string, opts: ParseTikzOptions = {}): ParseTikzResult {
@@ -61,7 +63,8 @@ export function parseTikz(input: string, opts: ParseTikzOptions = {}): ParseTikz
     activeFigureId: opts.activeFigureId,
     includeContextDefinitions: opts.includeContextDefinitions ?? false,
     contextDefinitions,
-    scannedFigures
+    scannedFigures,
+    firstStatementIndex: opts.firstStatementIndex
   });
   const diagnostics = [...mapped.diagnostics];
 
@@ -96,7 +99,8 @@ export function parseTikz(input: string, opts: ParseTikzOptions = {}): ParseTikz
     figures: mapped.figures,
     activeFigureId: mapped.activeFigureId,
     diagnostics,
-    features: FeatureFlags
+    features: FeatureFlags,
+    nextStatementIndex: mapped.nextStatementIndex
   };
 }
 

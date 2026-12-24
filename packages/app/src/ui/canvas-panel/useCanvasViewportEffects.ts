@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, type MutableRefObject, type RefObject } from "react";
 import { viewportPoint as makeViewportPoint, clientPoint, px } from "tikz-editor/coords/index";
-import { clamp, distanceSquared, viewportToSvgPoint } from "./geometry";
+import { canvasViewOf, clamp, distanceSquared, viewportToSvgPoint } from "./geometry";
 import { resolveToolCreateCurrentWorld } from "./interaction-helpers";
 import type { ClientPoint, SvgPoint, ViewportPoint, WorldPoint } from "../coords/types";
 import type { CanvasTransform } from "../../store/types";
 import type { CanvasSnapshot, DragState, PendingTouchViewport, SourceBoundsMap, StateSetter, ValueSetter } from "./types";
 import type { ResizeFrame } from "./resize-frames";
 import type { SvgViewBox } from "tikz-editor/svg/types";
+import { useEditorStore } from "../../store/store";
 
 export type UseCanvasViewportEffectsArgs = {
   dragRef: MutableRefObject<DragState | null>;
@@ -18,22 +19,21 @@ export type UseCanvasViewportEffectsArgs = {
   setViewportSize: StateSetter<{ width: number; height: number }>;
   canvasTransform: CanvasTransform;
   canvasTransformRef: MutableRefObject<CanvasTransform>;
+  autoViewRef: MutableRefObject<CanvasTransform | null>;
   selectedElementIds: ReadonlySet<string>;
   selectedElementIdsRef: MutableRefObject<ReadonlySet<string>>;
   svgResult: CanvasSnapshot["svg"];
   svgResultRef: MutableRefObject<CanvasSnapshot["svg"]>;
-  fitToContentModeActive: boolean;
-  fitToContentModeActiveRef: MutableRefObject<boolean>;
   sourceBoundsSvg: SourceBoundsMap;
   sourceBoundsSvgRef: MutableRefObject<SourceBoundsMap>;
   resizeFramesBySource: ReadonlyMap<string, ResizeFrame | null>;
   liveResizeFramesRef: MutableRefObject<ReadonlyMap<string, ResizeFrame | null>>;
   previousViewBoxRef: MutableRefObject<SvgViewBox | null>;
   dispatchCanvasTransform: (transform: CanvasTransform) => void;
+  navigateCanvas: (transform: CanvasTransform) => void;
   zoomSpeed: number;
   MIN_SCALE: number;
   MAX_SCALE: number;
-  setFitToContentModeActive: ValueSetter<boolean>;
 };
 
 export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
@@ -47,22 +47,21 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
     setViewportSize,
     canvasTransform,
     canvasTransformRef,
+    autoViewRef,
     selectedElementIds,
     selectedElementIdsRef,
     svgResult,
     svgResultRef,
-    fitToContentModeActive,
-    fitToContentModeActiveRef,
     sourceBoundsSvg,
     sourceBoundsSvgRef,
     resizeFramesBySource,
     liveResizeFramesRef,
     previousViewBoxRef,
     dispatchCanvasTransform,
+    navigateCanvas,
     zoomSpeed,
     MIN_SCALE,
-    MAX_SCALE,
-    setFitToContentModeActive
+    MAX_SCALE
   } = args;
 
   useEffect(() => {
@@ -80,7 +79,8 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
         drag.startWorld,
         drag.rawCurrentWorld,
         drag.toolMode,
-        event.type === "keydown"
+        event.type === "keydown",
+        drag.snapContext?.settings.latticeTransform
       );
       if (distanceSquared(nextWorld, drag.currentWorld) <= 1e-12) {
         return;
@@ -103,8 +103,23 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
     const viewport = viewportRef.current;
     if (!viewport) return;
 
+    let visibleSize: { width: number; height: number } | null = null;
     const updateSize = () => {
       const rect = viewport.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        if (visibleSize !== null) {
+          const current = canvasTransformRef.current;
+          const next = {
+            translateX: current.translateX + (rect.width - visibleSize.width) / 2,
+            translateY: current.translateY + (rect.height - visibleSize.height) / 2,
+            scale: current.scale
+          };
+          if (autoViewRef.current !== null && sameTransform(autoViewRef.current, current)) autoViewRef.current = next;
+          canvasTransformRef.current = next;
+          useEditorStore.getState().dispatch({ type: "SET_CANVAS_TRANSFORM", transform: next });
+        }
+        visibleSize = { width: rect.width, height: rect.height };
+      }
       setViewportSize({
         width: rect.width,
         height: rect.height
@@ -117,7 +132,7 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
     observer.observe(viewport);
 
     return () => { observer.disconnect(); };
-  }, [setViewportSize, viewportRef]);
+  }, [autoViewRef, canvasTransformRef, setViewportSize, viewportRef]);
 
   useLayoutEffect(() => {
     canvasTransformRef.current = canvasTransform;
@@ -130,10 +145,6 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
   useEffect(() => {
     svgResultRef.current = svgResult;
   }, [svgResult, svgResultRef]);
-
-  useLayoutEffect(() => {
-    fitToContentModeActiveRef.current = fitToContentModeActive;
-  }, [fitToContentModeActive, fitToContentModeActiveRef]);
 
   useEffect(() => {
     sourceBoundsSvgRef.current = sourceBoundsSvg;
@@ -167,14 +178,30 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
       currentTransform.translateY +
       ((previous.y + previous.height) - (svgResult.viewBox.y + svgResult.viewBox.height)) * scale;
 
+    if (autoViewRef.current !== null && sameTransform(autoViewRef.current, currentTransform)) autoViewRef.current = { translateX, translateY, scale };
     dispatchCanvasTransform({ translateX, translateY, scale });
-  }, [canvasTransformRef, dispatchCanvasTransform, previousViewBoxRef, svgResult]);
+  }, [autoViewRef, canvasTransformRef, dispatchCanvasTransform, previousViewBoxRef, svgResult]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const state = useEditorStore.getState();
+    if (!svgResult || !viewport || state.pendingViewportRestore !== null || state.canvasTransform !== canvasTransform) return;
+    const size = viewport.getBoundingClientRect();
+    if (size.width <= 0 || size.height <= 0) return;
+    const view = canvasViewOf(canvasTransform, svgResult.viewBox, size);
+    const shown = state.canvasView;
+    if (shown !== null && Math.abs(shown.scale - view.scale) < 1e-9 &&
+        Math.abs(shown.centerX - view.centerX) < 1e-6 && Math.abs(shown.centerY - view.centerY) < 1e-6) return;
+    state.dispatch({ type: "SET_CANVAS_VIEW", view });
+  }, [canvasTransform, svgResult, viewportRef]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
 
     const activeTouchPointers = new Map<number, ClientPoint>();
+    const activePens = new Set<number>();
+    const ignoredTouches = new Set<number>();
     let pinchGesture:
       | {
           baseScale: number;
@@ -240,11 +267,7 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
       const translateX = center.x - (pinchGesture.baseSvgPoint.x - currentSvg.viewBox.x) * nextScale;
       const translateY = center.y - (pinchGesture.baseSvgPoint.y - currentSvg.viewBox.y) * nextScale;
 
-      if (fitToContentModeActiveRef.current) {
-        setFitToContentModeActive(false);
-      }
-
-      dispatchCanvasTransform({ translateX, translateY, scale: nextScale });
+      navigateCanvas({ translateX, translateY, scale: nextScale });
     };
 
     const onWheel = (event: WheelEvent) => {
@@ -261,9 +284,6 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
       const viewportPoint = makeViewportPoint(px(event.clientX - rect.left), px(event.clientY - rect.top));
 
       if (event.ctrlKey || event.metaKey) {
-        if (fitToContentModeActiveRef.current) {
-          setFitToContentModeActive(false);
-        }
         const deltaModeFactor =
           event.deltaMode === 1
             ? 16
@@ -276,11 +296,11 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
         const translateX = viewportPoint.x - (svgPoint.x - currentSvg.viewBox.x) * nextScale;
         const translateY = viewportPoint.y - (svgPoint.y - currentSvg.viewBox.y) * nextScale;
 
-        dispatchCanvasTransform({ translateX, translateY, scale: nextScale });
+        navigateCanvas({ translateX, translateY, scale: nextScale });
         return;
       }
 
-      dispatchCanvasTransform({
+      navigateCanvas({
         translateX: currentTransform.translateX - event.deltaX,
         translateY: currentTransform.translateY - event.deltaY,
         scale: currentTransform.scale
@@ -288,6 +308,21 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
     };
 
     const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "pen") {
+        activePens.add(event.pointerId);
+        for (const id of activeTouchPointers.keys()) ignoredTouches.add(id);
+        activeTouchPointers.clear();
+        pinchGesture = null;
+        clearPendingTouchViewport();
+        if (dragRef.current?.kind === "pan" || dragRef.current?.kind === "marquee") setDragState(null);
+        return;
+      }
+      if (event.pointerType === "touch" && activePens.size > 0) {
+        ignoredTouches.add(event.pointerId);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (event.pointerType !== "touch") {
         return;
       }
@@ -302,9 +337,15 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
       beginPinchGesture();
       updatePinchGesture();
       event.preventDefault();
+      event.stopImmediatePropagation();
     };
 
     const onPointerMove = (event: PointerEvent) => {
+      if (ignoredTouches.has(event.pointerId)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (event.pointerType !== "touch" || !activeTouchPointers.has(event.pointerId)) {
         return;
       }
@@ -314,9 +355,16 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
       }
       updatePinchGesture();
       event.preventDefault();
+      event.stopImmediatePropagation();
     };
 
     const onPointerUp = (event: PointerEvent) => {
+      activePens.delete(event.pointerId);
+      if (ignoredTouches.delete(event.pointerId)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (event.pointerType !== "touch" || !activeTouchPointers.has(event.pointerId)) {
         return;
       }
@@ -329,17 +377,17 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
     };
 
     viewport.addEventListener("wheel", onWheel, { passive: false });
-    viewport.addEventListener("pointerdown", onPointerDown, { passive: false });
-    window.addEventListener("pointermove", onPointerMove, { passive: false });
-    window.addEventListener("pointerup", onPointerUp, { passive: false });
-    window.addEventListener("pointercancel", onPointerUp, { passive: false });
+    viewport.addEventListener("pointerdown", onPointerDown, { passive: false, capture: true });
+    window.addEventListener("pointermove", onPointerMove, { passive: false, capture: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: false, capture: true });
+    window.addEventListener("pointercancel", onPointerUp, { passive: false, capture: true });
 
     return () => {
       viewport.removeEventListener("wheel", onWheel);
-      viewport.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
+      viewport.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
       activeTouchPointers.clear();
       pinchGesture = null;
     };
@@ -347,12 +395,10 @@ export function useCanvasViewportEffects(args: UseCanvasViewportEffectsArgs) {
     MAX_SCALE,
     MIN_SCALE,
     canvasTransformRef,
-    dispatchCanvasTransform,
+    navigateCanvas,
     dragRef,
-    fitToContentModeActiveRef,
     pendingTouchViewportRef,
     setDragState,
-    setFitToContentModeActive,
     svgResultRef,
     viewportRef,
     zoomSpeed
@@ -376,4 +422,9 @@ function touchDistance(
   second: ClientPoint
 ): number {
   return Math.hypot(second.x - first.x, second.y - first.y);
+}
+
+export function sameTransform(left: CanvasTransform, right: CanvasTransform): boolean {
+  return Math.abs(left.translateX - right.translateX) < 0.5 && Math.abs(left.translateY - right.translateY) < 0.5 &&
+    Math.abs(left.scale - right.scale) < 1e-6;
 }

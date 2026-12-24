@@ -1,3 +1,4 @@
+import { tikzColorOptions } from "./color-value.js";
 import { worldPoint } from "../coords/points.js";
 import { pt } from "../coords/scalars.js";
 import type { WorldPoint } from "../coords/points.js";
@@ -11,7 +12,7 @@ export type AnchorReference = {
 };
 
 export type ElementTemplate =
-  | { kind: "node"; name?: string; text?: string; shape?: string; minimumWidthPt?: number; minimumHeightPt?: number; strokeColor?: string; fillColor?: string }
+  | { kind: "node"; name?: string; text?: string; shape?: string; minimumWidthPt?: number; minimumHeightPt?: number; strokeColor?: string; fillColor?: string; textColor?: string }
   | { kind: "matrix"; rows?: number; columns?: number; matrixKind?: "plain" | "nodes" | "math-nodes"; cells?: string[][] }
   | { kind: "line"; hasArrow?: boolean; to?: WorldPoint; fromAnchor?: AnchorReference; toAnchor?: AnchorReference; strokeColor?: string }
   | { kind: "bezier"; to?: WorldPoint; control1?: WorldPoint; control2?: WorldPoint; strokeColor?: string }
@@ -19,13 +20,15 @@ export type ElementTemplate =
   | { kind: "rectangle"; corner?: WorldPoint; strokeColor?: string; fillColor?: string }
   | { kind: "ellipse"; corner?: WorldPoint; strokeColor?: string; fillColor?: string }
   | { kind: "circle"; edge?: WorldPoint; strokeColor?: string; fillColor?: string }
+  | { kind: "arc"; start: WorldPoint; end: WorldPoint; startAngle?: number; endAngle?: number; strokeColor?: string }
+  | { kind: "image"; fileName: string }
   | { kind: "filledCircle"; edge?: WorldPoint };
 
 export type ComplexPathSegment =
   | { kind: "line"; to: WorldPoint; toAnchor?: AnchorReference }
   | { kind: "bezier"; to: WorldPoint; control1: WorldPoint; control2: WorldPoint; toAnchor?: AnchorReference };
 
-const DEFAULT_NODE_TEXT = "node";
+export const DEFAULT_NODE_TEXT = "node";
 const SHAPE_TOOL_DEFAULT_MINIMUM_WIDTH_CM = 2.2;
 const SHAPE_TOOL_DEFAULT_MINIMUM_HEIGHT_CM = 1.4;
 const DEFAULT_LINE_LENGTH_PT = 2 * PT_PER_CM;
@@ -62,7 +65,10 @@ export function generateElementSource(template: ElementTemplate, at: WorldPoint)
         }
         return `\\node[${optionParts.join(", ")}]${namePart} at ${atCoord} {${text}};`;
       }
-      const nodeOptions = buildNodeOptions(template.strokeColor, template.fillColor, false);
+      const nodeOptions = [
+        ...buildNodeOptions(template.strokeColor, template.fillColor, false),
+        ...(template.textColor && template.textColor !== "black" ? tikzColorOptions("text", template.textColor) : [])
+      ];
       const optionText = nodeOptions.length > 0 ? `[${nodeOptions.join(", ")}]` : "";
       return `\\node${optionText}${namePart} at ${atCoord} {${text}};`;
     }
@@ -128,7 +134,31 @@ export function generateElementSource(template: ElementTemplate, at: WorldPoint)
     case "circle": {
       const radiusPt = circleRadiusPt(at, template.edge);
       const circleOptions = buildDrawOptions(template.strokeColor, template.fillColor, false);
-      return `\\draw${circleOptions} ${atCoord} circle (${formatNumber(radiusPt * CM_PER_PT)}cm);`;
+      const radius = (template.edge ? latticeRadiusExpression((template.edge.x - at.x) * CM_PER_PT, (template.edge.y - at.y) * CM_PER_PT) : null)
+        ?? `${formatNumber(radiusPt * CM_PER_PT, { fractionDigits: 12 })}cm`;
+      return `\\draw${circleOptions} ${atCoord} circle (${radius.includes("(") ? `{${radius}}` : radius});`;
+    }
+
+    case "arc": {
+      const radiusPt = circleRadiusPt(at, template.start);
+      const startAngle = template.startAngle ?? Math.atan2(template.start.y - at.y, template.start.x - at.x) * 180 / Math.PI;
+      const endAngle = template.endAngle ?? Math.atan2(template.end.y - at.y, template.end.x - at.x) * 180 / Math.PI;
+      const arcOptions = buildDrawOptions(template.strokeColor, undefined, false);
+      const startX = (template.start.x - at.x) * CM_PER_PT, startY = (template.start.y - at.y) * CM_PER_PT;
+      const endX = (template.end.x - at.x) * CM_PER_PT, endY = (template.end.y - at.y) * CM_PER_PT;
+      const exactRadius = latticeRadiusExpression(startX, startY);
+      const startValue = angleExpression(startX, startY, startAngle);
+      const endValue = angleExpression(endX, endY, endAngle);
+      const radiusValue = exactRadius ?? `${formatNumber(radiusPt * CM_PER_PT, { fractionDigits: 12 })}cm`;
+      return `\\draw${arcOptions} ${formatPointCm(template.start)} arc[start angle={${startValue}}, end angle={${endValue}}, radius={${radiusValue}}];`;
+    }
+
+    case "image": {
+      const fileName = template.fileName.trim();
+      if (!/^[A-Za-z0-9_./ -]+\.(?:png|jpe?g|svg)$/iu.test(fileName) || fileName.includes("..") || fileName.startsWith("/")) {
+        throw new Error("Image path must name a relative PNG, JPEG, or SVG file.");
+      }
+      return `\\node[inner sep=0pt] at ${atCoord} {\\includegraphics[width=4cm]{${fileName}}};`;
     }
 
     case "filledCircle": {
@@ -144,13 +174,15 @@ export function insertElementIntoSource(source: string, snippet: string, figureS
     return source;
   }
 
+  if (source.trim().length === 0) {
+    return `\\begin{tikzpicture}\n  ${normalizedSnippet}\n\\end{tikzpicture}`;
+  }
+
   const resolvedEnd = resolveTikzpictureEndToken(source, figureSpan);
+  if (figureSpan && resolvedEnd === null) throw new Error("The active figure has no closing token");
   const endToken = resolvedEnd?.token ?? "\\end{tikzpicture}";
   const endIndex = resolvedEnd?.from ?? source.lastIndexOf(endToken);
   if (endIndex < 0) {
-    if (source.trim().length === 0) {
-      return `\\begin{tikzpicture}\n  ${normalizedSnippet}\n\\end{tikzpicture}`;
-    }
     return source.endsWith("\n")
       ? `${source}${normalizedSnippet}`
       : `${source}\n${normalizedSnippet}`;
@@ -160,8 +192,9 @@ export function insertElementIntoSource(source: string, snippet: string, figureS
   const endIndent = source.slice(endLineStart, endIndex).match(/^[ \t]*/)?.[0] ?? "";
   const bodyIndent = `${endIndent}  `;
 
-  const before = source.slice(0, endLineStart);
-  const after = source.slice(endLineStart);
+  const insertionFrom = /^[ \t]*$/.test(source.slice(endLineStart, endIndex)) ? endLineStart : endIndex;
+  const before = source.slice(0, insertionFrom);
+  const after = source.slice(insertionFrom);
   const needsLeadingNewline = before.length > 0 && !before.endsWith("\n");
   const prefix = needsLeadingNewline ? "\n" : "";
 
@@ -218,10 +251,6 @@ export function generateComplexPathSource(
   return `\\draw${drawOptions} ${parts.join(" ")};`;
 }
 
-/**
- * Generate just the segment operators (e.g. `-- (x,y) .. controls ... .. (x2,y2)`)
- * without the `\draw`, start coordinate, or `;`.
- */
 export function generateComplexPathSegmentSource(
   segments: readonly ComplexPathSegment[]
 ): string | null {
@@ -241,10 +270,6 @@ export function generateComplexPathSegmentSource(
   return parts.join(" ");
 }
 
-/**
- * Reverse an array of path segments so they traverse the path in the opposite direction.
- * `fromWorld` is the start point of the original (unreversed) segment sequence.
- */
 export function reverseComplexPathSegments(
   fromWorld: WorldPoint,
   segments: readonly ComplexPathSegment[],
@@ -254,15 +279,12 @@ export function reverseComplexPathSegments(
     return { startWorld: fromWorld, startAnchor: fromAnchor, segments: [] };
   }
   const reversed: ComplexPathSegment[] = [];
-  // Walk backwards. For each segment, the new "to" is the previous segment's start.
   const segFromPoints = [fromWorld];
   const segFromAnchors: Array<AnchorReference | undefined> = [fromAnchor];
   for (const seg of segments) {
     segFromPoints.push(seg.to);
     segFromAnchors.push(seg.toAnchor);
   }
-  // segFromPoints: [from, seg0.to, seg1.to, ...]
-  // reversed[i] corresponds to segments[n-1-i]
   for (let i = segments.length - 1; i >= 0; i--) {
     const seg = segments[i];
     const segStart = segFromPoints[i];
@@ -270,7 +292,6 @@ export function reverseComplexPathSegments(
     if (seg.kind === "line") {
       reversed.push({ kind: "line", to: segStart, toAnchor: segStartAnchor });
     } else {
-      // swap control1 and control2
       reversed.push({
         kind: "bezier",
         to: segStart,
@@ -285,14 +306,6 @@ export function reverseComplexPathSegments(
   return { startWorld: newStart, startAnchor: newStartAnchor, segments: reversed };
 }
 
-/**
- * Generate source for prepending to an existing path's start.
- * Returns `(newStart) -- (p1) -- ... --` — ending with an operator (no final coordinate),
- * so the existing path's first coordinate naturally follows.
- *
- * `startWorld` is the new far start point; `segments` should be reversed so the last
- * segment's target is the existing path's old start (which will be omitted).
- */
 export function generateComplexPathPrependSource(
   startWorld: WorldPoint,
   segments: readonly ComplexPathSegment[],
@@ -302,7 +315,6 @@ export function generateComplexPathPrependSource(
 
   const parts: string[] = [formatPathEndpoint(startAnchor, startWorld)];
 
-  // All segments except the last: include full operator + target
   for (let i = 0; i < segments.length - 1; i++) {
     const seg = segments[i];
     if (seg.kind === "line") {
@@ -312,7 +324,6 @@ export function generateComplexPathPrependSource(
     }
   }
 
-  // Last segment: operator only, no target (existing body provides it)
   const last = segments[segments.length - 1];
   if (last.kind === "line") {
     parts.push("--");
@@ -324,8 +335,8 @@ export function generateComplexPathPrependSource(
 }
 
 function formatPointCm(point: WorldPoint): string {
-  const x = formatNumber(point.x * CM_PER_PT);
-  const y = formatNumber(point.y * CM_PER_PT);
+  const x = formatNumber(point.x * CM_PER_PT, { fractionDigits: 12 });
+  const y = formatNumber(point.y * CM_PER_PT, { fractionDigits: 12 });
   return `(${x},${y})`;
 }
 
@@ -385,7 +396,6 @@ function sanitizeNodeText(raw: string): string {
   }
 
   const inner = trimmed.slice(1, -1).trim();
-  // If users pass `{...}` explicitly, avoid generating `{{...}}` while preserving inner TeX braces.
   return inner;
 }
 
@@ -429,7 +439,8 @@ function resolveBezierControls(
 export function buildDrawOptions(
   strokeColor: string | undefined,
   fillColor: string | undefined,
-  hasArrow: boolean
+  hasArrow: boolean,
+  lineWidthPt?: number
 ): string {
   const parts: string[] = [];
 
@@ -438,11 +449,15 @@ export function buildDrawOptions(
   }
 
   if (strokeColor && strokeColor !== "black") {
-    parts.push(`draw=${strokeColor}`);
+    parts.push(...tikzColorOptions("draw", strokeColor));
   }
 
   if (fillColor && fillColor !== "none") {
-    parts.push(`fill=${fillColor}`);
+    parts.push(...tikzColorOptions("fill", fillColor));
+  }
+
+  if (lineWidthPt !== undefined) {
+    parts.push(`line width=${formatNumber(lineWidthPt)}pt`);
   }
 
   return parts.length > 0 ? `[${parts.join(", ")}]` : "";
@@ -456,14 +471,32 @@ function buildNodeOptions(
   const parts: string[] = [];
 
   if (strokeColor) {
-    parts.push(strokeColor === "black" ? "draw" : `draw=${strokeColor}`);
+    parts.push(...(strokeColor === "black" ? ["draw"] : tikzColorOptions("draw", strokeColor)));
   } else if (defaultDraw) {
     parts.push("draw");
   }
 
   if (fillColor && fillColor !== "none") {
-    parts.push(`fill=${fillColor}`);
+    parts.push(...tikzColorOptions("fill", fillColor));
   }
 
   return parts;
+}
+
+function latticeRadiusExpression(x: number, y: number): string | null {
+  if (Math.abs(x - Math.round(x)) > 1e-7 || Math.abs(y - Math.round(y)) > 1e-7) return null;
+  const squared = Math.round(x) ** 2 + Math.round(y) ** 2;
+  if (!Number.isSafeInteger(squared) || squared <= 0) return null;
+  const radius = Math.sqrt(squared);
+  return Number.isInteger(radius) ? `${radius}cm` : `sqrt(${squared})*1cm`;
+}
+
+function angleExpression(x: number, y: number, requestedAngle: number): string {
+  const degrees = Math.round(requestedAngle);
+  if (Math.abs(requestedAngle - degrees) <= 1e-7) return String(degrees);
+  const baseAngle = Math.atan2(y, x) * 180 / Math.PI;
+  const turns = Math.round((requestedAngle - baseAngle) / 360);
+  if (Math.abs(requestedAngle - baseAngle - turns * 360) > 1e-7) return formatNumber(requestedAngle, { fractionDigits: 12 });
+  const expression = `atan2(${formatNumber(y, { fractionDigits: 12 })},${formatNumber(x, { fractionDigits: 12 })})`;
+  return turns === 0 ? expression : `${expression}${turns > 0 ? "+" : ""}${turns * 360}`;
 }

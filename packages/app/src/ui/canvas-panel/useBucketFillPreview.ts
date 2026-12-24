@@ -99,19 +99,22 @@ export function useBucketFillPreview({
       return;
     }
 
-    dispatch({
-      type: "SET_SOURCE_TRANSIENT",
-      source: nextPreviewSource,
-      changedSourceIds: [hoveredElementId]
-    });
-    bucketPreviewSessionRef.current = {
-      documentId: activeDocumentId,
-      figureId: activeFigureId,
-      sourceId: hoveredElementId,
-      colorToken: bucketFillColor,
-      baseSource,
-      previewSource: nextPreviewSource
-    };
+    const timer = setTimeout(() => {
+      dispatch({
+        type: "SET_SOURCE_TRANSIENT",
+        source: nextPreviewSource,
+        changedSourceIds: [hoveredElementId]
+      });
+      bucketPreviewSessionRef.current = {
+        documentId: activeDocumentId,
+        figureId: activeFigureId,
+        sourceId: hoveredElementId,
+        colorToken: bucketFillColor,
+        baseSource,
+        previewSource: nextPreviewSource
+      };
+    }, 0);
+    return () => clearTimeout(timer);
   }, [
     activeDocumentId,
     activeFigureId,

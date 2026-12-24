@@ -59,7 +59,6 @@ import { collectSymbols, type DocumentSymbols } from "tikz-editor/completion/ind
 import { resolveDocHoverTarget } from "tikz-editor/completion/doc-hover";
 import { recordProfilingSourcePanelSyncTiming } from "tikz-editor/profiling";
 import type { SceneElement } from "tikz-editor/semantic/types";
-import { NAMED_COLORS } from "tikz-editor/semantic/style/constants";
 import { applySourcePatches, patchesMatchSourceTransition } from "tikz-editor/edit/source-patches";
 import { tikz } from "@tikz-editor/lang-tikz";
 import { tikzCompletion } from "./tikz-autocomplete";
@@ -76,7 +75,6 @@ import {
 import css from "./SourcePanel.module.css";
 import { formatTikzSource } from "tikz-editor/edit/source-format";
 
-// ── Dynamic configuration compartments ──────────────────────────────────────
 
 const wordWrapCompartment = new Compartment();
 const fontSizeCompartment = new Compartment();
@@ -84,7 +82,6 @@ const tabSizeCompartment = new Compartment();
 const editableCompartment = new Compartment();
 const highlightCompartment = new Compartment();
 
-// ── Theme-aware highlight styles ─────────────────────────────────────────────
 
 const darkHighlightStyle = HighlightStyle.define([
   { tag: t.keyword,        color: "#569cd6", fontWeight: "bold" },
@@ -108,7 +105,6 @@ function buildHighlightExtension(dark: boolean) {
   return dark ? [Prec.highest(syntaxHighlighting(darkHighlightStyle))] : [];
 }
 
-// ── CodeMirror state effects ────────────────────────────────────────────────
 
 const setHighlight = StateEffect.define<[number, number] | null>();
 const setDiagnostics = StateEffect.define<DiagnosticInput[]>();
@@ -190,7 +186,6 @@ const EMPTY_SYMBOLS: DocumentSymbols = {
   coordinateNames: []
 };
 
-const MAX_DIAGNOSTICS = 300;
 const MAX_DECORATED_SPAN = 160;
 const MAX_RECOVERY_NOISE_DISTANCE = 80;
 const DIAGNOSTIC_DEBOUNCE_MS = 120;
@@ -198,7 +193,6 @@ const DOCS_TOOLTIP_HOVER_TIME_MS = 650;
 const MIN_FORMATTER_MAX_LINE_LENGTH = 40;
 const MAX_FORMATTER_MAX_LINE_LENGTH = 240;
 
-const SOURCE_PICKER_COLORS = uniqueStrings(["none", ...NAMED_COLORS]);
 const ENABLE_TIKZ_AUTOCOMPLETE = true;
 
 type MathJaxBrowserRuntime = {
@@ -229,12 +223,10 @@ function maybeTypesetTooltipMathJax(dom: HTMLElement): void {
   }
   queueMicrotask(() => {
     void runtime.typesetPromise?.([dom]).catch(() => {
-      // Keep tooltip rendering resilient if MathJax fails on malformed inline input.
     });
   });
 }
 
-// ── State fields ─────────────────────────────────────────────────────────────
 
 const highlightField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -340,7 +332,6 @@ function sourcePatchChanges(patches: readonly SourceSyncPatch[]): SourceSyncChan
   }));
 }
 
-// Exported for tests (test/web/source-sync-stale-buffer.spec.ts).
 export class ExternalSourceSyncManager {
   private lastKnownSource: string;
   private lastKnownRevision: number | null;
@@ -365,7 +356,6 @@ export class ExternalSourceSyncManager {
   }
 
   destroy(): void {
-    // No-op. React owns scheduling and cleanup.
   }
 
   syncExternalSource(
@@ -382,12 +372,6 @@ export class ExternalSourceSyncManager {
       this.lastKnownRevision = sourceRevision;
       return;
     }
-    // Revision bookkeeping cannot authorize patch application: buffer edits
-    // reset lastKnownRevision to null, and revision numbers are per-document
-    // counters that can collide across document switches. Patches are applied
-    // only when replaying them on the tracked buffer content reproduces
-    // nextSource exactly; anything else falls back to replacing the whole
-    // document.
     const verifiedPatchChain =
       patchChain &&
       patchChain.length > 0 &&
@@ -738,7 +722,6 @@ const editorKeymap = Prec.highest(
   ])
 );
 
-// ── Component ─────────────────────────────────────────────────────────────────
 
 export function SourcePanel() {
   const {
@@ -823,7 +806,6 @@ export function SourcePanel() {
     symbolsRef.current = collectSymbols({ parseResult: snapshot.parseResult });
   }, [snapshot.scene, snapshot.parseResult]);
 
-  // ── Initialize CodeMirror ───────────────────────────────────────────────────
   useEffect(() => {
     if (!editorRef.current) return;
 
@@ -880,8 +862,6 @@ export function SourcePanel() {
         return;
       }
 
-      // Drive active-figure switching from CodeMirror selection updates so
-      // keyboard navigation and all cursor moves behave consistently.
       if (update.view.hasFocus) {
         const head = clamp(update.state.selection.main.head, 0, update.state.doc.length);
         const targetFigure = figuresRef.current.find((figure) => head >= figure.span.from && head <= figure.span.to) ?? null;
@@ -925,7 +905,6 @@ export function SourcePanel() {
     const state = CMState.create({
       doc: source,
       extensions: [
-        // basicSetup equivalent, minus autocompletion() (we add our own above)
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
@@ -1011,10 +990,8 @@ export function SourcePanel() {
       view.destroy();
       viewRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // intentionally run once; source synced via separate effect below
+  }, []);
 
-  // ── Reactively apply editor settings ────────────────────────────────────────
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -1054,14 +1031,10 @@ export function SourcePanel() {
   }, [darkMode]);
 
 
-  // ── Canvas selection → source selection sync ────────────────────────────────
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
 
-    // Preserve active typing/caret behavior: when the source editor has focus,
-    // store selection changes should update canvas state but must not replace
-    // the user's current text selection/cursor in CodeMirror.
     if (view.hasFocus) {
       return;
     }
@@ -1071,9 +1044,6 @@ export function SourcePanel() {
       return;
     }
 
-    // After a figure switch, suppress the scroll that would come from
-    // selectedElementIds changing (the figure-scroll effect already positioned
-    // the viewport at the figure header).
     const suppressScroll = suppressElementScrollOnFigureSwitchRef.current;
     if (suppressScroll) {
       suppressElementScrollOnFigureSwitchRef.current = false;
@@ -1114,7 +1084,6 @@ export function SourcePanel() {
     });
   }, [selectedElementIds]);
 
-  // ── Sync store source → CodeMirror (for WYSIWYG changes) ───────────────────
   useExternalSourceSync(
     viewRef,
     source,
@@ -1148,15 +1117,11 @@ export function SourcePanel() {
     if (!activeFigure) {
       return;
     }
-    // Only scroll to figure top when the active figure actually changes,
-    // not on every reparse (which updates the `figures` array reference).
     const figureChanged = prevActiveFigureIdRef.current !== activeFigureId;
     prevActiveFigureIdRef.current = activeFigureId;
     if (!figureChanged) {
       return;
     }
-    // If the user changed figures by placing their caret in the source
-    // editor, they are already looking at the right spot — don't scroll.
     if (view.hasFocus) {
       return;
     }
@@ -1207,7 +1172,6 @@ export function SourcePanel() {
     };
   }, [activeColorPicker]);
 
-  // ── Canvas hover → source highlight sync ────────────────────────────────────
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -1225,7 +1189,6 @@ export function SourcePanel() {
     view.dispatch({ effects: setHighlight.of([normalized.from, normalized.to]) });
   }, [hoveredElementId, snapshot.scene]);
 
-  // ── Update diagnostic decorations when snapshot changes ────────────────────
   useEffect(() => {
     if (diagnosticTimerRef.current != null) {
       clearTimeout(diagnosticTimerRef.current);
@@ -1339,6 +1302,21 @@ export function SourcePanel() {
     }
     return prioritizeDiagnosticsForDisplay(result);
   }, [snapshot.parseResult, snapshot.semanticResult]);
+  const [diagnosticsCopyError, setDiagnosticsCopyError] = useState<string | null>(null);
+
+  const copyDiagnostics = async () => {
+    const source = snapshot.parseResult?.source ?? "";
+    const text = diagnostics.map((diagnostic) => {
+      const line = source.slice(0, diagnostic.from).split("\n").length;
+      return `Ln ${line}: ${diagnostic.message}`;
+    }).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setDiagnosticsCopyError(null);
+    } catch (error) {
+      setDiagnosticsCopyError(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   return (
     <div className={css.panel}>
@@ -1347,7 +1325,11 @@ export function SourcePanel() {
 
       {diagnostics.length > 0 && (
         <div className={css.diagnostics}>
-          {diagnostics.slice(0, 5).map((d, i) => {
+          <div className={css.diagnosticsActions}>
+            <button type="button" onClick={() => { void copyDiagnostics(); }}>Copy diagnostics</button>
+            {diagnosticsCopyError && <span role="alert">{diagnosticsCopyError}</span>}
+          </div>
+          {diagnostics.map((d, i) => {
             const line = snapshot.parseResult
               ? snapshot.parseResult.source.slice(0, d.from).split("\n").length
               : null;
@@ -1356,7 +1338,6 @@ export function SourcePanel() {
                 key={i}
                 className={`${css.diagnostic} ${d.severity === "error" ? css.error : css.warning}`}
                 onClick={(e) => {
-                  // Don't navigate if user is selecting text within this row
                   const selection = window.getSelection();
                   if (
                     selection?.toString().trim() &&
@@ -1381,12 +1362,6 @@ export function SourcePanel() {
               </div>
             );
           })}
-          {diagnostics.length > 5 && (
-            <div className={`${css.diagnostic} ${css.diagnosticMore}`}>
-              <span className={css.diagnosticIcon} />
-              <span className={css.diagnosticMessage} data-select="text">…{diagnostics.length - 5} more</span>
-            </div>
-          )}
         </div>
       )}
 
@@ -1395,7 +1370,7 @@ export function SourcePanel() {
         <div className={css.inlineColorPickerPopover} ref={colorPickerRef} style={inlineColorPopoverStyle}>
           <ColorPicker
             ariaLabel="Source color"
-            options={SOURCE_PICKER_COLORS}
+            allowNone
             namedColorSwatches={projectNamedColorSwatches}
             value={activeColorPicker.currentToken}
             syntaxValue={activeColorPicker.currentToken}
@@ -1408,7 +1383,6 @@ export function SourcePanel() {
   );
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────────
 
 type FigureOverlayFigure = {
   id: string;
@@ -1750,7 +1724,6 @@ function normalizeDiagnostics(inputs: DiagnosticInput[], docLength: number): Dia
       if (sa !== sb) return sb - sa;
       return Math.abs(a.to - a.from) - Math.abs(b.to - b.from);
     })
-    .slice(0, MAX_DIAGNOSTICS)
     .map((d) => {
       const { from, to: normalizedTo } = normalizeRange(d.from, d.to, docLength);
       let to = normalizedTo;
@@ -1898,15 +1871,6 @@ function bestDiagnosticAt(diagnostics: Diagnostic[], pos: number): Diagnostic | 
   return best;
 }
 
-function uniqueStrings(values: Iterable<string>): string[] {
-  const unique = new Set<string>();
-  for (const value of values) {
-    const trimmed = value.trim();
-    if (trimmed.length === 0) continue;
-    unique.add(trimmed);
-  }
-  return [...unique].sort((left, right) => left.localeCompare(right, "en", { sensitivity: "base" }));
-}
 
 function clamp(v: number, lo: number, hi: number) {
   return Math.min(hi, Math.max(lo, v));

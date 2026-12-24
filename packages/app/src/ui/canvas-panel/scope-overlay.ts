@@ -26,7 +26,8 @@ export type ResolveScopeAwareSelectionTargetInput = {
 
 export function buildScopeOverlayIndex(
   statements: readonly Statement[] | undefined,
-  boundsBySourceId: SourceBoundsMap
+  boundsBySourceId: SourceBoundsMap,
+  transparentScopeIds: ReadonlySet<string>
 ): ScopeOverlayIndex {
   const scopesById = new Map<string, ScopeOverlayNode>();
   const ancestorScopeIdsBySourceId = new Map<string, string[]>();
@@ -58,6 +59,11 @@ export function buildScopeOverlayIndex(
         continue;
       }
 
+      if (transparentScopeIds.has(statement.id)) {
+        const innerBounds = visit(statement.body, parentScopeId, ancestors);
+        if (innerBounds) mergedBounds = mergedBounds ? mergeBounds(mergedBounds, innerBounds) : innerBounds;
+        continue;
+      }
       const childBounds = visit(statement.body, statement.id, [...ancestors, statement.id]);
       scopesById.set(statement.id, {
         scopeId: statement.id,
@@ -228,19 +234,47 @@ export function resolveScopeAwareMarqueeSelection(input: {
   selectionBounds: SvgBounds;
   sourceBoundsById: SourceBoundsMap;
   scopeOverlay: ScopeOverlayIndex;
+  shape?: "freehand" | "ellipse" | "rectangle";
+  points?: SvgPoint[];
 }): string[] {
-  const { selectionBounds, sourceBoundsById, scopeOverlay } = input;
+  const { selectionBounds, sourceBoundsById, scopeOverlay, shape = "rectangle", points = [] } = input;
   const selectedScopeIds = new Set<string>();
 
+  const containsBounds = (bounds: SvgBounds): boolean => {
+    if (!boundsContainedWithin(bounds, selectionBounds)) return false;
+    if (shape === "rectangle") return true;
+    const corners = [
+      [bounds.minX, bounds.minY], [bounds.minX, bounds.maxY],
+      [bounds.maxX, bounds.minY], [bounds.maxX, bounds.maxY]
+    ];
+    if (shape === "ellipse") {
+      const cx = (selectionBounds.minX + selectionBounds.maxX) / 2;
+      const cy = (selectionBounds.minY + selectionBounds.maxY) / 2;
+      const rx = (selectionBounds.maxX - selectionBounds.minX) / 2;
+      const ry = (selectionBounds.maxY - selectionBounds.minY) / 2;
+      return rx > 0 && ry > 0 && corners.every(([x, y]) => ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1);
+    }
+    if (points.length < 3) return false;
+    return corners.every(([x, y]) => {
+      let inside = false;
+      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        const a = points[i];
+        const b = points[j];
+        if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+      }
+      return inside;
+    });
+  };
+
   for (const [scopeId, bounds] of scopeOverlay.boundsByScopeId) {
-    if (boundsContainedWithin(bounds, selectionBounds)) {
+    if (containsBounds(bounds)) {
       selectedScopeIds.add(scopeId);
     }
   }
 
   const selectedIds: string[] = [];
   for (const [sourceId, bounds] of sourceBoundsById) {
-    if (!boundsContainedWithin(bounds, selectionBounds)) {
+    if (!containsBounds(bounds)) {
       continue;
     }
     const ancestors = scopeOverlay.ancestorScopeIdsBySourceId.get(sourceId) ?? [];

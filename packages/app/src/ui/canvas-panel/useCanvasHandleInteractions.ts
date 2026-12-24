@@ -90,7 +90,6 @@ function normalizeResizeRoleForNodeShapeFrame(role: ResizeRole, frame: ResizeFra
     return role;
   }
 
-  // Shapes like diamonds expose N/E/S/W points through corner roles; route them as axis-resize roles.
   if (minor > major * 0.1) {
     return role;
   }
@@ -126,6 +125,67 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
     parseOptions
   } = args;
 
+  const startHandleDrag = useCallback(
+    (handle: EditHandle, pointerId: number): boolean => {
+      if (snapshot.source !== source) {
+        setWarning("Wait for recompute to finish before dragging.");
+        setSnapLines([]);
+        logSnapDebug({
+          phase: "drag-start-handle",
+          note: "blocked: snapshot/source mismatch",
+          snapshotMatchesSource: false,
+          dragKind: "handle",
+          rawPoint: handle.world,
+          lines: []
+        });
+        return false;
+      }
+
+      const snapContext = snapshot.scene
+        ? buildSnapContext({
+            sceneElements: snapshot.scene.elements,
+            selectedSourceIds: [handle.sourceRef.sourceId],
+            guides: snapGuideInput,
+            settings: snapSettingsPatch,
+            zoom: canvasTransform.scale,
+            viewportWorld: viewportWorldBounds
+          })
+        : null;
+      setSnapLines([]);
+      const handleCursor = getHandleCursor(handle, snapshot.scene, snapshot.editHandles);
+      const gridResizeSnap = resolveGridResizeSnapForHandleDrag(
+        handle,
+        snapshot.editHandles,
+        snapshot.parseResult?.figure.body
+      );
+
+      setDragState({
+        kind: "handle",
+        pointerId,
+        handleId: handle.id,
+        sourceId: handle.sourceRef.sourceId,
+        handleKind: handle.kind,
+        cursor: handleCursor,
+        lastKnownWorld: { ...handle.world },
+        snapContext,
+        gridResizeSnap,
+        historyMergeKey: makeMergeKey("drag-handle", handle.id, pointerId),
+        activeEndpointAnchor: null
+      });
+      logSnapDebug({
+        phase: "drag-start-handle",
+        snapshotMatchesSource: true,
+        dragKind: "handle",
+        context: snapContext,
+        rawPoint: handle.world,
+        lines: []
+      });
+      return true;
+    },
+    [canvasTransform.scale, logSnapDebug, setDragState, setSnapLines, setWarning, snapshot.editHandles, snapshot.parseResult, snapshot.scene,
+      snapshot.source, source, snapGuideInput, snapSettingsPatch, viewportWorldBounds]
+  );
+
   const onHandlePointerDown = useCallback(
     (event: ReactPointerEvent<SVGElement>, handle: EditHandle) => {
       if (!svgResult || toolMode !== "select" || event.button !== 0) return;
@@ -156,83 +216,21 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
         return;
       }
 
-      if (snapshot.source !== source) {
-        setWarning("Wait for recompute to finish before dragging.");
-        setSnapLines([]);
-        logSnapDebug({
-          phase: "drag-start-handle",
-          note: "blocked: snapshot/source mismatch",
-          snapshotMatchesSource: false,
-          dragKind: "handle",
-          rawPoint: handle.world,
-          lines: []
-        });
-        return;
-      }
-
-      const snapContext = snapshot.scene
-        ? buildSnapContext({
-            sceneElements: snapshot.scene.elements,
-            selectedSourceIds: [handle.sourceRef.sourceId],
-            guides: snapGuideInput,
-            settings: snapSettingsPatch,
-            zoom: canvasTransform.scale,
-            viewportWorld: viewportWorldBounds
-          })
-        : null;
-      setSnapLines([]);
-      const handleCursor = getHandleCursor(handle, snapshot.scene, snapshot.editHandles);
-      const gridResizeSnap = resolveGridResizeSnapForHandleDrag(
-        handle,
-        snapshot.editHandles,
-        snapshot.parseResult?.figure.body
-      );
-
-      setDragState({
-        kind: "handle",
-        pointerId: event.pointerId,
-        handleId: handle.id,
-        sourceId: handle.sourceRef.sourceId,
-        handleKind: handle.kind,
-        cursor: handleCursor,
-        lastKnownWorld: { ...handle.world },
-        snapContext,
-        gridResizeSnap,
-        historyMergeKey: makeMergeKey("drag-handle", handle.id, event.pointerId),
-        activeEndpointAnchor: null
-      });
-      logSnapDebug({
-        phase: "drag-start-handle",
-        snapshotMatchesSource: true,
-        dragKind: "handle",
-        context: snapContext,
-        rawPoint: handle.world,
-        lines: []
-      });
+      startHandleDrag(handle, event.pointerId);
     },
     [
-      canvasTransform.scale,
       directManipulationDisabledReasonBySourceId,
       dispatch,
       dragCapability.draggableHandleIds,
-      logSnapDebug,
       selectedElementIds,
-      setDragState,
       setNodeAnchorOverlay,
       setSnapLines,
       closeTextEditingSession,
       setWarning,
-      snapshot.editHandles,
-      snapshot.parseResult,
-      snapshot.scene,
-      snapshot.source,
-      source,
+      startHandleDrag,
       svgResult,
       toolMode,
-      snapGuideInput,
-      snapSettingsPatch,
-      viewportRef,
-      viewportWorldBounds
+      viewportRef
     ]
   );
 
@@ -253,8 +251,6 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
         || sourceId.includes(":matrix-cell:")
         || (propertyTarget.kind !== "not-found" && propertyTarget.target.kind === "matrix-statement")
       ) {
-        // Tree descendants, matrix cells, and matrix statements intentionally show corner handles for visual consistency,
-        // but resize drag is not enabled yet.
         return;
       }
       const additiveSelection = isResizeHandleAdditiveSelectionModifier(event);
@@ -334,6 +330,8 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
           : ellipseAspectRatioForSource(snapshot.scene?.elements ?? [], sourceId) ?? frameAspectRatio,
         initialFrame,
         initialScopeTransform,
+        latticeLock: snapSettingsPatch.latticeLock,
+        latticeTransform: snapshot.editHandles.find((handle) => handle.sourceRef.sourceId === sourceId)?.transform ?? snapSettingsPatch.latticeTransform,
         measurementMode: pathShapeHint === "rectangle" || sourceId.startsWith("scope:") ? "opposite-corner" : "center",
         preserveAspectDuringResize: isCircleResizeSource,
         historyMergeKey: makeMergeKey("drag-resize", `${sourceId}:${normalizedRole}`, event.pointerId)
@@ -519,6 +517,7 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
 
   return {
     onHandlePointerDown,
+    startHandleDrag,
     onResizeHandlePointerDown,
     onRotateHandlePointerDown,
     resolveRotateWriteTargetId: resolveRotateWriteTargetIdInternal

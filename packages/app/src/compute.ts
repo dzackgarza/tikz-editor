@@ -20,14 +20,10 @@ import { renderTikzToSvgAsync, type RenderDiagnostic } from "tikz-editor/render/
 import type { NodeTextEngine } from "tikz-editor/text/types";
 import type { MathJaxFont } from "tikz-editor/text/mathjax-engine";
 import type { SourcePatch } from "tikz-editor/edit/types";
-import { resolveFigureBoundsState } from "tikz-editor/edit/figure-bounds";
+import { resolveFigureBoundsStateOfFigure } from "tikz-editor/edit/figure-bounds";
 import { recordProfilingComputeTiming } from "tikz-editor/profiling";
 import { buildSourceRevisionFingerprint } from "./source-identity";
 
-/**
- * A plain-data snapshot of a fully evaluated TikZ document.
- * Structured-clone compatible — ready for Web Worker transfer.
- */
 export type SessionSnapshot = {
   source: string;
   revision: number;
@@ -61,7 +57,6 @@ export type SessionSnapshotIncrementalInfo = {
 };
 
 export type ComputeRequest = {
-  /** UUID identifying this request; used to discard stale responses. */
   id: string;
   documentId?: string;
   source: string;
@@ -76,7 +71,6 @@ export type ComputeRequest = {
 };
 
 export type ComputeResponse = {
-  /** Matches the request id. */
   id: string;
   documentId?: string;
   snapshot: SessionSnapshot;
@@ -90,9 +84,9 @@ let textEnginePromise: Promise<NodeTextEngine | null> | null = null;
 let hasResolvedTextEngine = false;
 let resolvedTextEngine: NodeTextEngine | null = null;
 
-function resolveSvgPadding(source: string, activeFigureId: string | null | undefined): number {
+function resolveSvgPadding(parse: ParseTikzResult): number {
   try {
-    return resolveFigureBoundsState(source, { activeFigureId }).mode === "fixed" ? 0 : 18;
+    return resolveFigureBoundsStateOfFigure(parse.figure).mode === "fixed" ? 0 : 18;
   } catch {
     return 18;
   }
@@ -117,11 +111,6 @@ export function makeEmptySnapshot(source: string = ""): SessionSnapshot {
   };
 }
 
-/**
- * Compute a full SessionSnapshot for the given source.
- * Phase 0: synchronous implementation wrapped in a Promise.
- * The interface is designed so a Web Worker can be swapped in later.
- */
 export async function computeSnapshot(request: ComputeRequest): Promise<ComputeResponse> {
   const revision = ++revisionCounter;
   const requestKind = request.kind ?? "render";
@@ -145,6 +134,49 @@ export async function computeSnapshot(request: ComputeRequest): Promise<ComputeR
         diagnostics: []
       };
     }
+    if (trigger === "append" && requestKind === "render") {
+      const result = await computeSnapshotAppended(
+        request.source,
+        request.sourceRevision ?? null,
+        request.activeFigureId,
+        sourceFingerprint
+      );
+      if (result) {
+        recordProfilingComputeTiming({
+          requestId: request.id,
+          kind: requestKind,
+          trigger,
+          durationMs: performance.now() - computeStartedAt,
+          changedSourceCount: result.parseStats.reparsedStatementCount,
+          incremental: true,
+          parseStrategy: result.parseStats.strategy,
+          semanticStrategy: result.semanticStats.strategy,
+          semanticFallbackReason: result.semanticStats.fallbackReason ?? null,
+          recomputedStatementCount: result.semanticStats.recomputedStatementCount,
+          reusedStatementCount: result.semanticStats.reusedStatementCount,
+          phaseDurationsMs: result.phaseDurationsMs
+        });
+        return {
+          id: request.id,
+          documentId: request.documentId,
+          snapshot: {
+            source: request.source,
+            revision,
+            figures: result.parse.figures,
+            activeFigureId: result.parse.activeFigureId,
+            editHandles: result.semantic.editHandles,
+            scene: result.semantic.scene,
+            svg: result.svg,
+            svgModel: result.svg.model,
+            parseResult: result.parse,
+            semanticResult: result.semantic,
+            incremental: null
+          },
+          diagnostics: []
+        };
+      }
+    }
+
     if (isDragTrigger && changedSourceIds.length > 0) {
       const result = await computeSnapshotIncremental(
         request.source,
@@ -225,12 +257,10 @@ export async function computeSnapshot(request: ComputeRequest): Promise<ComputeR
         includeContextDefinitions: true
       },
       evaluate: { sourceFingerprint },
-      svg: { padding: resolveSvgPadding(request.source, request.activeFigureId) },
+      resolveSvg: (parse) => ({ padding: resolveSvgPadding(parse) }),
       textEngine
     });
     phases.render = performance.now() - phaseStartedAt;
-    // Non-drag requests currently bypass the incremental session.
-    // Reset to avoid reusing stale cached prefixes on the next drag.
     incrementalSemanticSession?.reset();
     incrementalWarmSource = request.source;
     phaseStartedAt = performance.now();
@@ -238,7 +268,8 @@ export async function computeSnapshot(request: ComputeRequest): Promise<ComputeR
     parseSession.prime(result.parse, {
       activeFigureId: request.activeFigureId ?? result.parse.activeFigureId,
       includeContextDefinitions: true,
-      sourceRevision: request.sourceRevision ?? null
+      sourceRevision: request.sourceRevision ?? null,
+      shareFigure: true
     });
     phases.primeParse = performance.now() - phaseStartedAt;
     phaseStartedAt = performance.now();
@@ -315,6 +346,67 @@ export async function computeSnapshot(request: ComputeRequest): Promise<ComputeR
   }
 }
 
+async function computeSnapshotAppended(
+  source: string,
+  sourceRevision: number | null,
+  activeFigureId: string | null | undefined,
+  sourceFingerprint: string | undefined
+): Promise<{
+  parse: ParseTikzResult;
+  semantic: EvaluateTikzResult;
+  svg: EmitSvgResult;
+  parseStats: IncrementalParseStats;
+  semanticStats: IncrementalSemanticStats;
+  phaseDurationsMs: Record<string, number>;
+} | null> {
+  const phases: Record<string, number> = {};
+  const maybeTextEngine = getOptionalTextEngine();
+  const textEngine = maybeTextEngine instanceof Promise ? await maybeTextEngine : maybeTextEngine;
+  let phaseStartedAt = performance.now();
+  const appended = getIncrementalParseSession().append({ source, sourceRevision, activeFigureId, includeContextDefinitions: true });
+  phases.parse = performance.now() - phaseStartedAt;
+  if (!appended) {
+    return null;
+  }
+  const session = getIncrementalSemanticSession();
+  const svgOptions = { padding: resolveSvgPadding(appended.parse), textEngine };
+  phaseStartedAt = performance.now();
+  let evaluated = session.evaluate({
+    figure: appended.parse.figure,
+    source,
+    options: { sourceFingerprint, textEngine },
+    hints: { trigger: "append" }
+  });
+  phases.semantic = performance.now() - phaseStartedAt;
+  phaseStartedAt = performance.now();
+  let svg = emitSvg(evaluated.semantic.scene, svgOptions);
+  phases.emitSvg = performance.now() - phaseStartedAt;
+  phaseStartedAt = performance.now();
+  const flushedPendingTextKeys = await textEngine?.flushPending?.();
+  phases.flushText = performance.now() - phaseStartedAt;
+  if (flushedPendingTextKeys && flushedPendingTextKeys.length > 0) {
+    phaseStartedAt = performance.now();
+    evaluated = session.evaluate({
+      figure: appended.parse.figure,
+      source,
+      options: { sourceFingerprint, textEngine },
+      hints: { trigger: "other" }
+    });
+    svg = emitSvg(evaluated.semantic.scene, svgOptions);
+    phases.semanticAfterTextFlush = performance.now() - phaseStartedAt;
+  }
+  previousSvgModel = svg.model;
+  incrementalWarmSource = source;
+  return {
+    parse: appended.parse,
+    semantic: evaluated.semantic,
+    svg,
+    parseStats: appended.stats,
+    semanticStats: evaluated.stats,
+    phaseDurationsMs: phases
+  };
+}
+
 async function computeSnapshotIncremental(
   source: string,
   sourceRevision: number | null,
@@ -353,7 +445,7 @@ async function computeSnapshotIncremental(
   });
   phases.parse = performance.now() - phaseStartedAt;
   const parseResult = parseIncremental.parse;
-  const svgPadding = resolveSvgPadding(parseResult.source, parseResult.activeFigureId);
+  const svgPadding = resolveSvgPadding(parseResult);
   phaseStartedAt = performance.now();
   const session = getIncrementalSemanticSession();
   phases.getSemanticSession = performance.now() - phaseStartedAt;

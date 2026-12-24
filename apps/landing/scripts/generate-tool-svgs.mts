@@ -94,6 +94,17 @@ const previews: readonly ToolPreview[] = [
 \draw[->] (a) -- (b);`
   },
   {
+    mode: "lasso",
+    source: String.raw`\fill (-0.6,0.1) circle (1.5pt);
+\fill (0,-0.15) circle (1.5pt);
+\fill (0.55,0.2) circle (1.5pt);
+\draw (-0.6,0.1) -- (0,-0.15) -- (0.55,0.2);`
+  },
+  {
+    mode: "erase",
+    source: String.raw`\draw (-0.9,-0.1) .. controls (-0.4,0.4) and (0.1,-0.4) .. (0.9,0.15);`
+  },
+  {
     mode: "magnify",
     source: String.raw`\node[draw, circle, fill=blue!10] (s) at (-1.12,0.22) {$s$};
 \node[draw, rounded corners, fill=green!12] (p) at (-0.18,0.42) {parse};
@@ -157,6 +168,18 @@ const previews: readonly ToolPreview[] = [
   {
     mode: "addCircle",
     source: String.raw`\draw (0,0) circle (0.47cm);`
+  },
+  {
+    mode: "addPoint",
+    source: String.raw`\fill (0,0) circle (1pt);`
+  },
+  {
+    mode: "addImage",
+    source: String.raw`\node[draw] at (0,0) {Image};`
+  },
+  {
+    mode: "addArc",
+    source: String.raw`\draw (0.48,0) arc (0:135:0.48cm);`
   },
   {
     mode: "addBucket",
@@ -255,7 +278,7 @@ function buildSelectionOverlaySvg({
   const sourceBoundsSvg = collectSourceBounds(elements, viewBox);
   const contentBounds = boundsForPreviewContent(sourceBoundsSvg);
   const scopeOverlay = augmentScopeOverlayWithMatrices(
-    buildScopeOverlayIndex(statements, sourceBoundsSvg),
+    buildScopeOverlayIndex(statements, sourceBoundsSvg, new Set()),
     elements,
     sourceBoundsSvg
   );
@@ -434,7 +457,7 @@ function resolvePreviewSelectedSourceIds(
   elements: readonly SceneElement[],
   editHandles: readonly EditHandle[]
 ): Set<string> {
-  if (preview.mode === "magnify") {
+  if (preview.mode === "magnify" || preview.mode === "erase") {
     return new Set();
   }
   const matrixSourceIds = new Set(elements.map((element) => element.matrixCell?.matrixSourceId).filter((id): id is string => Boolean(id)));

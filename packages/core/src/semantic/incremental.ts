@@ -32,7 +32,7 @@ import type {
 } from "./types.js";
 import { MAIN_SCENE_LAYER } from "./types.js";
 
-export type IncrementalSemanticTrigger = "drag-element" | "drag-handle" | "other";
+export type IncrementalSemanticTrigger = "drag-element" | "drag-handle" | "append" | "other";
 export type IncrementalSemanticReplayMode = "full" | "suffix" | "selective";
 
 export type IncrementalSemanticHints = {
@@ -141,6 +141,36 @@ export function createIncrementalSemanticSession(
       const full = evaluateFullyAndCache(run, statementIds, "stateful-graphics-state");
       cached = full.cached;
       return full.output;
+    }
+
+    if (hints.trigger === "append" && cached) {
+      const appendFrom = resolveAppendedStatementStart(cached, run, statementIds, input.figure.span.from);
+      const startCheckpoint = appendFrom === null ? undefined : cached.checkpointsBeforeStatement.get(appendFrom);
+      const startFeatureUsage = appendFrom === null ? undefined : cached.featureUsageBeforeStatement.get(appendFrom);
+      if (appendFrom !== null && startCheckpoint && startFeatureUsage) {
+        try {
+          const suffix = evaluateIncrementalSuffix({
+            run,
+            previous: cached,
+            statementIds,
+            restoreIndex: appendFrom,
+            checkpointInterval: cached.checkpointInterval,
+            startCheckpoint,
+            startFeatureUsage,
+            affectedStatementCount: statementCount - appendFrom
+          });
+          cached = suffix.cached;
+          return suffix.output;
+        } catch {
+          const full = evaluateFullyAndCache(
+            createSemanticEvaluationRun(input.figure, input.source, options),
+            statementIds,
+            "runtime-error"
+          );
+          cached = full.cached;
+          return full.output;
+        }
+      }
     }
 
     const fallback = decideFallbackReason(hints, cached, statementIds);
@@ -706,6 +736,36 @@ function countFragmentEditHandles(
   let count = 0;
   for (let index = fromIndex; index < toIndex; index += 1) {
     count += fragments[index]?.editHandles.length ?? 0;
+  }
+  return count;
+}
+
+function resolveAppendedStatementStart(
+  cached: CachedSemanticRun,
+  run: ReturnType<typeof createSemanticEvaluationRun>,
+  statementIds: readonly string[],
+  figureFrom: number
+): number | null {
+  const count = cached.statementIds.length;
+  if (count === 0 || statementIds.length <= count) {
+    return null;
+  }
+  for (let index = 0; index < count; index += 1) {
+    if (cached.statementIds[index] !== statementIds[index]) {
+      return null;
+    }
+  }
+  let keptEnd = 0;
+  for (let index = 0; index < count; index += 1) {
+    keptEnd = Math.max(keptEnd, run.expandedFigureBody[index].span.to);
+  }
+  for (let index = count; index < statementIds.length; index += 1) {
+    if (run.expandedFigureBody[index].span.from < keptEnd) {
+      return null;
+    }
+  }
+  if (keptEnd <= figureFrom || cached.source.length < keptEnd || !run.source.startsWith(cached.source.slice(0, keptEnd))) {
+    return null;
   }
   return count;
 }

@@ -3,6 +3,7 @@ import type { EditAnalysisView } from "tikz-editor/edit/analysis";
 import { resolveFigureBoundsState } from "tikz-editor/edit/figure-bounds";
 import type { OptionEntry, OptionListAst } from "tikz-editor/options/types";
 import type { SceneElement, SceneFigure } from "tikz-editor/semantic/types";
+import { layerName } from "../../layers";
 
 export type ObjectsPanelNode = {
   id: string;
@@ -12,10 +13,9 @@ export type ObjectsPanelNode = {
   explicitName: string | null;
   parentKey: string;
   index: number;
-  hidden: boolean;
+  isLayer: boolean;
   selected: boolean;
   canRename: boolean;
-  canToggleVisibility: boolean;
   canDragReorder: boolean;
   childCount: number;
   children: ObjectsPanelNode[];
@@ -87,7 +87,9 @@ function buildNode(
   const explicitName = explicitNodeName === undefined || explicitNodeName.length === 0 ? readOptionValue(displayOptions, "name") : explicitNodeName;
   const label = statement.id === boundingBoxSourceId
     ? "Bounding Box"
-    : deriveStatementLabel(statement, sceneElementsBySourceId.get(statement.id) ?? []);
+    : layerName(statement, ref.parentKey === "root") !== null
+      ? "Layer"
+      : deriveStatementLabel(statement, sceneElementsBySourceId.get(statement.id) ?? []);
   const targetResolution = analysisView.resolvePropertyTarget(writeTargetId);
   const siblingCount = analysisView.statementSnapshot.byParentKey.get(ref.parentKey)?.length ?? 0;
   const node: ObjectsPanelNode = {
@@ -98,10 +100,9 @@ function buildNode(
     explicitName,
     parentKey: ref.parentKey,
     index: ref.index,
-    hidden: hasOptionFlag(displayOptions, "transparent"),
+    isLayer: layerName(statement, ref.parentKey === "root") !== null,
     selected: selectedIds.has(statement.id),
     canRename: targetResolution.kind === "found",
-    canToggleVisibility: targetResolution.kind === "found",
     canDragReorder: siblingCount > 1,
     childCount: children.length,
     children

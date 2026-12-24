@@ -1,7 +1,11 @@
+import { applyMatrix, inverseMatrix } from "tikz-editor/semantic/transform";
+import { worldTransform } from "tikz-editor/coords/index";
+import { LATTICE_UNIT_PT, snapToUnitLattice } from "tikz-editor/edit/snapping";
 import type { ElementTemplate } from "tikz-editor/edit/actions";
-import type { SelectionGeometry } from "tikz-editor/edit/snapping";
+import type { SelectionGeometry, LatticeTransform, SnapLine, SnapTarget } from "tikz-editor/edit/snapping";
+import type { NodeAnchorTarget } from "tikz-editor/semantic/types";
 import type { EditHandle, SceneElement, ScenePathCommand } from "tikz-editor/semantic/types";
-import { CM_PER_PT, PT_PER_CM, formatNumber } from "tikz-editor/edit/format";
+import { PT_PER_CM, formatNumber } from "tikz-editor/edit/format";
 import { worldPoint, worldVector, svgBounds, pt } from "tikz-editor/coords/index";
 
 import { distanceSquared } from "./geometry";
@@ -59,10 +63,11 @@ export function createTemplateForToolDrag(
   mode: ToolCreateMode,
   startWorld: WorldPoint,
   endWorld: WorldPoint,
-  options?: {
+  options: {
     selectedAddShape?: string;
     strokeColor?: string;
     fillColor?: string;
+    lattice: BezierLattice;
   }
 ): ElementTemplate {
   const dx = endWorld.x - startWorld.x;
@@ -72,8 +77,8 @@ export function createTemplateForToolDrag(
   const hasShapeDrag =
     Math.max(Math.abs(dx), Math.abs(dy)) >= MIN_SHAPE_DRAG_DIMENSION_PT;
 
-  const strokeColor = options?.strokeColor;
-  const fillColor = options?.fillColor;
+  const strokeColor = options.strokeColor;
+  const fillColor = options.fillColor;
 
   if (mode === "addPath") {
     return hasDrag
@@ -99,7 +104,7 @@ export function createTemplateForToolDrag(
       pt((startWorld.y + endWorld.y) / 2)
     );
     if (hasDrag) {
-      return createBezierTemplateFromBend(startWorld, endWorld, bend, { strokeColor });
+      return createBezierTemplateFromBend(startWorld, endWorld, bend, { strokeColor, lattice: options.lattice });
     }
     return { kind: "bezier", strokeColor };
   }
@@ -124,14 +129,14 @@ export function createTemplateForToolDrag(
 
   if (mode === "addShape") {
     const draft = resolveAddShapeDraft(
-      options?.selectedAddShape ?? "rectangle",
+      options.selectedAddShape ?? "rectangle",
       Math.max(Math.abs(dx), MIN_SHAPE_DRAG_DIMENSION_PT),
       Math.max(Math.abs(dy), MIN_SHAPE_DRAG_DIMENSION_PT)
     );
     return hasShapeDrag
       ? {
           kind: "node",
-          shape: options?.selectedAddShape ?? "rectangle",
+          shape: options.selectedAddShape ?? "rectangle",
           text: "",
           minimumWidthPt: draft.minimumWidthPt,
           minimumHeightPt: draft.minimumHeightPt,
@@ -140,7 +145,7 @@ export function createTemplateForToolDrag(
         }
       : {
           kind: "node",
-          shape: options?.selectedAddShape ?? "rectangle",
+          shape: options.selectedAddShape ?? "rectangle",
           text: "",
           strokeColor,
           fillColor
@@ -152,10 +157,13 @@ export function createTemplateForToolDrag(
     : { kind: "circle", strokeColor, fillColor };
 }
 
+export type BezierLattice = { transform: LatticeTransform | undefined } | null;
+
 export function resolveBezierControlsFromBend(
   startWorld: WorldPoint,
   endWorld: WorldPoint,
-  bendWorld: WorldPoint
+  bendWorld: WorldPoint,
+  lattice: BezierLattice
 ): { endWorld: WorldPoint; control1: WorldPoint; control2: WorldPoint } {
   let resolvedEnd = endWorld;
   let dx = resolvedEnd.x - startWorld.x;
@@ -190,8 +198,8 @@ export function resolveBezierControlsFromBend(
 
   return {
     endWorld: resolvedEnd,
-    control1,
-    control2
+    control1: lattice ? snapToUnitLattice(control1, lattice.transform) : control1,
+    control2: lattice ? snapToUnitLattice(control2, lattice.transform) : control2
   };
 }
 
@@ -199,27 +207,67 @@ export function createBezierTemplateFromBend(
   startWorld: WorldPoint,
   endWorld: WorldPoint,
   bendWorld: WorldPoint,
-  options?: { strokeColor?: string }
+  options: { strokeColor?: string; lattice: BezierLattice }
 ): Extract<ElementTemplate, { kind: "bezier" }> {
-  const controls = resolveBezierControlsFromBend(startWorld, endWorld, bendWorld);
+  const controls = resolveBezierControlsFromBend(startWorld, endWorld, bendWorld, options.lattice);
   return {
     kind: "bezier",
     to: controls.endWorld,
     control1: controls.control1,
     control2: controls.control2,
-    strokeColor: options?.strokeColor
+    strokeColor: options.strokeColor
   };
+}
+
+const ARC_ANGLE_MAGNETS = [{ step: 45, within: 8 }, { step: 15, within: 3 }] as const;
+
+export function nearestArcMagnetDegrees(degrees: number): number | null {
+  return ARC_ANGLE_MAGNETS.map(({ step, within }) => ({ angle: Math.round(degrees / step) * step, within }))
+    .find(({ angle, within }) => Math.abs(degrees - angle) <= within)?.angle ?? null;
+}
+
+export function continueArcSweep(center: WorldPoint, start: WorldPoint, previousSweep: number, point: WorldPoint): number {
+  const degreesTo = (target: WorldPoint) => Math.atan2(target.y - center.y, target.x - center.x) * 180 / Math.PI;
+  const raw = degreesTo(point) - degreesTo(start);
+  return raw + Math.round((previousSweep - raw) / 360) * 360;
 }
 
 export function resolveToolCreateCurrentWorld(
   startWorld: WorldPoint,
   rawCurrentWorld: WorldPoint,
   mode: ToolCreateMode,
-  shiftKey: boolean
+  shiftKey: boolean,
+  transform?: LatticeTransform
 ): WorldPoint {
-  return shouldConstrainToolCreateToSquare(mode) && shiftKey
-    ? constrainRectCornerToSquare(startWorld, rawCurrentWorld)
-    : rawCurrentWorld;
+  if (transform) {
+    const frame = worldTransform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f);
+    const inverse = inverseMatrix(frame);
+    if (inverse) return applyMatrix(frame, resolveToolCreateCurrentWorld(applyMatrix(inverse, startWorld), applyMatrix(inverse, rawCurrentWorld), mode, shiftKey));
+  }
+  if (!shiftKey) return rawCurrentWorld;
+  if (shouldConstrainToolCreateToSquare(mode)) return constrainRectCornerToSquare(startWorld, rawCurrentWorld);
+  const dx = rawCurrentWorld.x - startWorld.x;
+  const dy = rawCurrentWorld.y - startWorld.y;
+  const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 12)) * (Math.PI / 12);
+  const radius = Math.hypot(dx, dy);
+  return worldPoint(pt(startWorld.x + radius * Math.cos(angle)), pt(startWorld.y + radius * Math.sin(angle)));
+}
+
+export function withSnapTarget(lines: readonly SnapLine[], point: WorldPoint, label: string): SnapLine[] {
+  return [...lines.filter((line) => line.type !== "target"), { type: "target", point, label }];
+}
+
+export function nodeAnchorTargetLabel(anchor: NodeAnchorTarget): string {
+  return anchor.anchor === "center" ? anchor.nodeName : `${anchor.nodeName}.${anchor.anchor}`;
+}
+
+export function snapCaught(target: SnapTarget | null | undefined): boolean {
+  return target != null && target.kind !== "lattice";
+}
+
+export function constrainTranslationToAxis(raw: WorldVector, candidate: WorldVector): WorldVector {
+  if (Math.abs(raw.x) < 1e-9 && Math.abs(raw.y) < 1e-9) return worldVector(pt(0), pt(0));
+  return Math.abs(raw.x) >= Math.abs(raw.y) ? worldVector(pt(candidate.x), pt(0)) : worldVector(pt(0), pt(candidate.y));
 }
 
 export function snapPointDeltaToAxisStepMultiples(
@@ -333,24 +381,38 @@ export function sourceIdAnchorWorld(elements: SceneElement[], sourceId: string):
   return worldPoint(pt(sumX / count), pt(sumY / count));
 }
 
-export function formatTooltipLengthRows(widthPt: number, heightPt: number): DragTooltipRow[] {
+export function formatTooltipLengthRows(widthPt: number, heightPt: number, transform?: LatticeTransform): DragTooltipRow[] {
+  if (transform) {
+    widthPt /= Math.hypot(transform.a, transform.b) || 1;
+    heightPt /= Math.hypot(transform.c, transform.d) || 1;
+  }
   return [
     { label: "Width", value: formatTooltipLength(widthPt) },
     { label: "Height", value: formatTooltipLength(heightPt) }
   ];
 }
 
-export function formatTooltipCoordinateRows(point: WorldPoint): DragTooltipRow[] {
+export function formatTooltipCoordinateRows(point: WorldPoint, transform?: LatticeTransform): DragTooltipRow[] {
+  if (transform) {
+    const inverse = inverseMatrix(worldTransform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f));
+    if (inverse) point = applyMatrix(inverse, point);
+  }
   return [
-    { label: "X", value: formatTooltipLengthCm(point.x) },
-    { label: "Y", value: formatTooltipLengthCm(point.y) }
+    { label: "X", value: formatTooltipLength(point.x) },
+    { label: "Y", value: formatTooltipLength(point.y) }
   ];
 }
 
-export function formatToolCreateLengthRows(
+const POINT_PLACING_MODES: ReadonlySet<ToolCreateMode> = new Set(["addPath", "addLine", "addArrow", "addBezier"]);
+
+export function formatToolCreateRows(
   mode: ToolCreateMode,
-  size: { width: number; height: number; radius?: number }
+  startWorld: WorldPoint,
+  currentWorld: WorldPoint,
+  transform?: LatticeTransform
 ): DragTooltipRow[] {
+  if (POINT_PLACING_MODES.has(mode)) return formatTooltipCoordinateRows(currentWorld, transform);
+  const size = resolveToolCreateSize(mode, startWorld, currentWorld, transform);
   if (mode === "addCircle") {
     return [
       { label: "Radius", value: formatTooltipLength(size.radius ?? size.width / 2) }
@@ -478,11 +540,16 @@ export function projectResizeDimensionsFromOppositeCorner(
   };
 }
 
-export function resolveToolCreateSize(
+function resolveToolCreateSize(
   mode: ToolCreateMode,
   startWorld: WorldPoint,
-  currentWorld: WorldPoint
+  currentWorld: WorldPoint,
+  transform?: LatticeTransform
 ): { width: number; height: number; radius?: number } {
+  if (transform) {
+    const inverse = inverseMatrix(worldTransform(transform.a, transform.b, transform.c, transform.d, transform.e, transform.f));
+    if (inverse) return resolveToolCreateSize(mode, applyMatrix(inverse, startWorld), applyMatrix(inverse, currentWorld));
+  }
   if (mode === "addCircle") {
     const radius = Math.hypot(currentWorld.x - startWorld.x, currentWorld.y - startWorld.y);
     const diameter = clampTooltipScalar(radius * 2);
@@ -505,12 +572,7 @@ export function resolveGridTooltipCounts(startWorld: WorldPoint, currentWorld: W
 }
 
 function formatTooltipLength(valuePt: number): string {
-  const clamped = clampTooltipScalar(valuePt);
-  return `${formatTooltipLengthCm(clamped)} (${formatNumber(clamped)}pt)`;
-}
-
-function formatTooltipLengthCm(valuePt: number): string {
-  return `${formatNumber(clampTooltipScalar(valuePt) * CM_PER_PT)}cm`;
+  return formatNumber(clampTooltipScalar(valuePt) / LATTICE_UNIT_PT);
 }
 
 function clampTooltipScalar(value: number): number {

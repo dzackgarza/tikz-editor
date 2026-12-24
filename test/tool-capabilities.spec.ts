@@ -194,10 +194,10 @@ describe("inspector property capability status", () => {
       kind: "fillMode",
       id: "fill-mode",
       label: "Mode",
-      value: "gradient",
+      value: "linear-gradient",
       options: [
         { value: "solid", label: "Solid" },
-        { value: "gradient", label: "Gradient" },
+        { value: "linear-gradient", label: "Gradient" },
         { value: "pattern", label: "Pattern" }
       ],
       context: {

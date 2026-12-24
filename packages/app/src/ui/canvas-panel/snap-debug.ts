@@ -19,6 +19,11 @@ export type SnapDebugOverlayRect = {
 
 export type SnapDebugLineSummary =
   | {
+      type: "target";
+      label: string;
+      point: SnapDebugPoint;
+    }
+  | {
       type: "points";
       axis: "x" | "y";
       pointCount: number;
@@ -104,6 +109,17 @@ export function summarizeSnapContextForDebug(context: SnapContext | null | undef
 
 export function summarizeSnapLinesForDebug(lines: readonly SnapLine[]): SnapDebugLineSummary[] {
   return lines.slice(0, 8).map((line) => {
+    if (line.type === "target") {
+      return {
+        type: "target",
+        label: line.label,
+        point: {
+          x: roundForDebug(line.point.x),
+          y: roundForDebug(line.point.y)
+        }
+      };
+    }
+
     if (line.type === "points") {
       return {
         type: "points",

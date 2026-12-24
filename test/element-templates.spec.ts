@@ -210,10 +210,10 @@ describe("element templates", () => {
 
   it("generates default cubic bezier controls for partial and zero-length drags", () => {
     expect(generateElementSource({ kind: "bezier" }, wp(cm(0), cm(0)))).toBe(
-      "\\draw (0,0) .. controls (0.67,0) and (1.33,0) .. (2,0);"
+      "\\draw (0,0) .. controls (0.666666666667,0) and (1.333333333333,0) .. (2,0);"
     );
     expect(generateElementSource({ kind: "bezier", to: wp(cm(0), cm(0)) }, wp(cm(0), cm(0)))).toBe(
-      "\\draw (0,0) .. controls (0.67,0) and (1.33,0) .. (0,0);"
+      "\\draw (0,0) .. controls (0.666666666667,0) and (1.333333333333,0) .. (0,0);"
     );
     expect(generateElementSource(
       { kind: "bezier", to: wp(cm(3), cm(0)), control1: wp(cm(1), cm(1)) },

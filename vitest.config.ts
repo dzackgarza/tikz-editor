@@ -9,6 +9,12 @@ export default defineConfig({
   test: {
     include: ["test/**/*.spec.ts"],
     environment: "node",
+    environmentMatchGlobs: [
+      ["test/web/canvas-context-menu.spec.ts", "jsdom"],
+      ["test/web/matrix-cell-selection-handles.spec.ts", "jsdom"],
+      ["test/web/status-bar.spec.ts", "jsdom"],
+      ["test/web/styles-panel-test-helpers.ts", "jsdom"]
+    ],
     coverage: {
       provider: "v8",
       reporter: ["text", "html", "lcov"],
@@ -37,7 +43,6 @@ export default defineConfig({
         "./packages/lezer-tikz/src/grammar/tikz-parser.ts"
       ),
       "@tikz-editor/lezer-tikz": path.resolve(rootDir, "./packages/lezer-tikz/src/index.ts"),
-      // Mirror the Vite alias so tests can import from "tikz-editor/..."
       "tikz-editor": path.resolve(rootDir, "./packages/core/src")
     }
   }

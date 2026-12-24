@@ -20,7 +20,8 @@ import {
   snapKeyboardNudge,
   snapSelectionTranslation,
   snapToolPointer,
-  snapToNextMultiple
+  snapToNextMultiple,
+  snapToUnitLattice
 } from "../packages/core/src/edit/snapping/index.js";
 import {
   boundsFromPoints,
@@ -30,7 +31,6 @@ import {
   rangeIntersection,
   shiftPathCommand
 } from "../packages/core/src/edit/snapping/geometry.js";
-import { collectGridSnaps } from "../packages/core/src/edit/snapping/grid-snaps.js";
 import { buildVisibleGaps, collectGapSnaps, createGapSnapLines } from "../packages/core/src/edit/snapping/gap-snaps.js";
 import type { AxisMinOffset, AxisSnapBuckets, Gap, SelectionGeometry } from "../packages/core/src/edit/snapping/types.js";
 import { wb, wp } from "./coords-helpers.js";
@@ -121,7 +121,8 @@ function selectionFromBounds(minX: number, minY: number, maxX: number, maxY: num
   const bounds = wb(minX, minY, maxX, maxY);
   return {
     bounds,
-    snapPoints: selectionSnapPointsFromBounds(bounds)
+    snapPoints: selectionSnapPointsFromBounds(bounds),
+    featurePoints: []
   };
 }
 
@@ -158,7 +159,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const snapped = snapHandlePosition({
@@ -178,14 +179,14 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const zoom2 = buildSnapContext({
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 2,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const snappedAtZoom1 = snapHandlePosition({
@@ -208,7 +209,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const raw = wp(99, 101);
@@ -227,7 +228,7 @@ describe("edit snapping core", () => {
       sceneElements: [makeCircle("ref", 100, 100, 5)],
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
     const rawDelta = wp(7, 7);
 
@@ -248,7 +249,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const selection = selectionFromBounds(90, 90, 94, 94);
@@ -258,8 +259,6 @@ describe("edit snapping core", () => {
       rawDelta: wp(7, 7)
     });
 
-    // Center-to-center is the nearest same-role snap (corner-to-center no
-    // longer matches): selection center (99, 99) -> circle center (100, 100).
     expect(snapped.snappedDelta?.x).toBeCloseTo(8, 6);
     expect(snapped.snappedDelta?.y).toBeCloseTo(8, 6);
     expect(snapped.lines.some((line) => line.type === "points")).toBe(true);
@@ -277,50 +276,12 @@ describe("edit snapping core", () => {
     expect(snapToNextMultiple(10, 0, 1)).toBe(10);
     expect(snapToNextMultiple(10, -2, 1)).toBe(8);
 
-    const context = buildSnapContext({
-      sceneElements: [],
-      selectedSourceIds: [],
-      zoom: 1
-    });
-
-    const snapped = snapHandlePosition({
-      context,
-      point: wp(gridStep + 3, 0)
-    });
-
-    expect(snapped.snappedPoint?.x).toBeCloseTo(gridStep, 6);
-    expect(snapped.lines).toEqual([]);
-  });
-
-  it("collects direct grid snaps with invalid steps and axis gating", () => {
-    const emptyNearest: AxisSnapBuckets = { x: [], y: [] };
-    const emptyMinOffset: AxisMinOffset = { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY };
-    collectGridSnaps({
-      selectionPoints: [wp(3, 4)],
-      minOffset: emptyMinOffset,
-      nearest: emptyNearest,
-      gridStep: 0
-    });
-    expect(emptyNearest).toEqual({ x: [], y: [] });
-
-    const nearest: AxisSnapBuckets = { x: [], y: [] };
-    const minOffset: AxisMinOffset = { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY };
-    collectGridSnaps({
-      selectionPoints: [wp(3, 4)],
-      minOffset,
-      nearest,
-      gridStep: 2,
-      enabledAxis: "y"
-    });
-    expect(nearest.x).toEqual([]);
-    expect(nearest.y).toHaveLength(1);
-    expect(nearest.y[0]).toMatchObject({ kind: "grid", axis: "y", offset: 0 });
   });
 
   it("normalizes partial snap settings, guides, selected references, and viewport filters", () => {
     const settings = resolveSnapSettings({ points: { enabled: false } });
     expect(settings.points.enabled).toBe(false);
-    expect(settings.grid.enabled).toBe(true);
+    expect(settings.objects.enabled).toBe(true);
 
     const context = buildSnapContext({
       sceneElements: [
@@ -335,7 +296,7 @@ describe("edit snapping core", () => {
         x: [10, 10.0000004, Number.POSITIVE_INFINITY, Number.NaN],
         y: [5, Number.NEGATIVE_INFINITY, 5]
       },
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     expect(context.zoom).toBe(1e-6);
@@ -344,30 +305,13 @@ describe("edit snapping core", () => {
     expect(context.visibleGaps).toEqual({ horizontal: [], vertical: [] });
   });
 
-  it("snaps selection translations to the grid when no point or gap target is nearer", () => {
-    const context = buildSnapContext({
-      sceneElements: [],
-      selectedSourceIds: [],
-      zoom: 1
-    });
-
-    const snapped = snapSelectionTranslation({
-      context,
-      selection: selectionFromBounds(3, 5, 13, 15),
-      rawDelta: wp(0, 0)
-    });
-
-    expect(snapped.snappedDelta?.x).toBeCloseTo(-3, 6);
-    expect(snapped.snappedDelta?.y).toBeCloseTo(-5, 6);
-  });
-
   it("snaps to explicit guide lines", () => {
     const context = buildSnapContext({
       sceneElements: [],
       selectedSourceIds: [],
       zoom: 1,
       guides: { x: [40], y: [15] },
-      settings: { points: { enabled: false }, grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { points: { enabled: false }, gaps: { enabled: false } }
     });
 
     const snapped = snapHandlePosition({
@@ -380,15 +324,15 @@ describe("edit snapping core", () => {
 
   it("supports gap center snapping", () => {
     const scene = [
-      makeCircle("a", 5, 5, 5),   // bounds x=[0,10]
-      makeCircle("b", 45, 5, 5)   // bounds x=[40,50]
+      makeCircle("a", 5, 5, 5),
+      makeCircle("b", 45, 5, 5)
     ];
 
     const context = buildSnapContext({
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { points: { enabled: false }, grid: { enabled: false } }
+      settings: { points: { enabled: false } }
     });
 
     const selection = selectionFromBounds(13, 0, 23, 10);
@@ -404,15 +348,15 @@ describe("edit snapping core", () => {
 
   it("supports gap duplicate-spacing snapping", () => {
     const scene = [
-      makeCircle("a", 5, 5, 5),    // bounds x=[0,10]
-      makeCircle("b", 25, 5, 5)    // bounds x=[20,30], gap=10
+      makeCircle("a", 5, 5, 5),
+      makeCircle("b", 25, 5, 5)
     ];
 
     const context = buildSnapContext({
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { points: { enabled: false }, grid: { enabled: false } }
+      settings: { points: { enabled: false } }
     });
 
     const selection = selectionFromBounds(37, 0, 47, 10);
@@ -437,7 +381,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { points: { enabled: false }, grid: { enabled: false } }
+      settings: { points: { enabled: false } }
     });
 
     const selection = selectionFromBounds(37, 0, 47, 10);
@@ -475,7 +419,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const withoutSelf = snapHandlePosition({
@@ -492,7 +436,8 @@ describe("edit snapping core", () => {
     });
 
     expect(withoutSelf.snappedPoint?.x).toBeCloseTo(4, 6);
-    expect(withSelf.snappedPoint?.x).toBeCloseTo(5, 6);
+    expect(withSelf.snappedPoint).toEqual(wp(0, 0));
+    expect(withSelf.target).toMatchObject({ kind: "center", sourceIds: ["self"] });
   });
 
   it("keeps keyboard nudge directional intent", () => {
@@ -532,23 +477,74 @@ describe("edit snapping core", () => {
     expect(snapped.snappedDelta).toEqual(wp(0, 2));
   });
 
-  it("snaps anchored tool pointers with only the movable pointer as the snap driver", () => {
+  it("lands tool pointers on an object centre before an edge alignment, and names the target", () => {
     const context = buildSnapContext({
       sceneElements: [makeCircle("target", 50, 50, 5)],
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
-    const snapped = snapToolPointer({
+    const nearCentre = snapToolPointer({
       context,
       kind: "rect-corner",
-      anchor: wp(50, 50),
       pointer: wp(54, 50)
     });
+    expect(nearCentre.snappedPoint).toEqual(wp(50, 50));
+    expect(nearCentre.target).toEqual({ kind: "center", point: wp(50, 50), sourceIds: ["target"] });
+    expect(nearCentre.lines).toEqual([{ type: "target", point: wp(50, 50), label: "Centre" }]);
 
-    expect(snapped.snappedPoint).toEqual(wp(55, 50));
-    expect(snapped.lines.some((line) => line.type === "pointer")).toBe(true);
+    const nearEdge = snapToolPointer({
+      context,
+      kind: "rect-corner",
+      pointer: wp(54, 30)
+    });
+    expect(nearEdge.snappedPoint).toEqual(wp(55, 30));
+    expect(nearEdge.target).toEqual({ kind: "alignment", axis: "x", edge: "right" });
+    expect(nearEdge.lines.some((line) => line.type === "pointer")).toBe(true);
+    expect(nearEdge.lines).toContainEqual({ type: "target", point: wp(55, 30), label: "Aligned with right" });
+  });
+
+  it("lands tool pointers on a crossing of two straight segments", () => {
+    const context = buildSnapContext({
+      sceneElements: [
+        makePath("horizontal", [
+          { kind: "M", to: wp(0, 20) },
+          { kind: "L", to: wp(40, 20) }
+        ]),
+        makePath("vertical", [
+          { kind: "M", to: wp(25, 0) },
+          { kind: "L", to: wp(25, 40) }
+        ])
+      ],
+      selectedSourceIds: [],
+      zoom: 1,
+      settings: { gaps: { enabled: false } }
+    });
+
+    const snapped = snapToolPointer({ context, kind: "node", pointer: wp(27, 17) });
+    expect(snapped.snappedPoint).toEqual(wp(25, 20));
+    expect(snapped.target).toMatchObject({ kind: "intersection", point: wp(25, 20) });
+    expect(snapped.lines).toEqual([{ type: "target", point: wp(25, 20), label: "Intersection" }]);
+  });
+
+  it("fills the free axis from the lattice after an alignment, and names the lattice when it acts alone", () => {
+    const context = buildSnapContext({
+      sceneElements: [makeCircle("target", 50, 50, 5)],
+      selectedSourceIds: [],
+      zoom: 1,
+      settings: { latticeLock: true, gaps: { enabled: false } }
+    });
+
+    const aligned = snapToolPointer({ context, kind: "node", pointer: wp(54, 30.4) });
+    expect(aligned.snappedPoint).toEqual(wp(55, snapToUnitLattice(wp(54, 30.4)).y));
+    expect(aligned.target).toEqual({ kind: "alignment", axis: "x", edge: "right" });
+
+    const alone = snapToolPointer({ context, kind: "node", pointer: wp(200.3, 300.2) });
+    const latticePoint = snapToUnitLattice(wp(200.3, 300.2));
+    expect(alone.snappedPoint).toEqual(latticePoint);
+    expect(alone.target).toEqual({ kind: "lattice" });
+    expect(alone.lines).toContainEqual({ type: "target", point: latticePoint, label: "Lattice" });
   });
 
   it("bypasses tool pointer snapping when ctrl/cmd is active", () => {
@@ -556,7 +552,7 @@ describe("edit snapping core", () => {
       sceneElements: [makeCircle("target", 50, 50, 5)],
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const pointer = wp(54, 50);
@@ -571,30 +567,13 @@ describe("edit snapping core", () => {
     expect(snapped.lines).toEqual([]);
   });
 
-  it("uses the generic tool pointer path for unanchored shape tools", () => {
-    const context = buildSnapContext({
-      sceneElements: [makeCircle("target", 50, 50, 5)],
-      selectedSourceIds: [],
-      zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
-    });
-
-    const snapped = snapToolPointer({
-      context,
-      kind: "circle-edge",
-      pointer: wp(54, 50)
-    });
-
-    expect(snapped.snappedPoint).toEqual(wp(55, 50));
-  });
-
   it("does not suggest snap targets when only selected-source geometry exists", () => {
     const scene = [makeCircle("self", 10, 10, 5)];
     const context = buildSnapContext({
       sceneElements: scene,
       selectedSourceIds: ["self"],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const selection = selectionFromBounds(5, 5, 15, 15);
@@ -620,7 +599,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: ["b"],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     expect(context.referencePoints.every((point) => point.sourceId !== "b")).toBe(true);
@@ -646,7 +625,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     expect(context.referenceBounds.map((bounds) => bounds.sourceId)).toEqual(["closed"]);
@@ -659,7 +638,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: ["moving"],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const moving = selectionFromBounds(-12.5, -54.1, 11.1, -13.6);
@@ -690,7 +669,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: ["moving"],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const moving = selectionFromBounds(-12.5, -54.1, 11.1, -13.6);
@@ -766,11 +745,7 @@ describe("edit snapping core", () => {
     expect(boundsBySource.has("ignored")).toBe(false);
     expect(boundsBySource.has("")).toBe(false);
     expect(boundsBySource.get("ellipse")?.maxX).toBeGreaterThan(25);
-    // Tight cubic bounds: the true curve maximum (~11.37) rather than the
-    // control-point hull (c1.y = 30).
     expect(boundsBySource.get("curve")?.maxY).toBeCloseTo(11.3711, 3);
-    // Tight arc bounds: the arc bulges right of the endpoint x = 40 and below
-    // the endpoints, but far less than the old +/-rx/ry boxes suggested.
     expect(boundsBySource.get("curve")?.maxX).toBeCloseTo(40.2705, 3);
     expect(boundsBySource.get("curve")?.minY).toBeCloseTo(-5.4057, 3);
     expect(boundsBySource.get("matrix")).toMatchObject({
@@ -783,7 +758,7 @@ describe("edit snapping core", () => {
     const selection = collectSelectionGeometry(scene, ["circle", "matrix"]);
     expect(selection?.bounds.minX).toBeCloseTo(10, 6);
     expect(selection?.snapPoints).toHaveLength(5);
-    expect(collectSelectionGeometryFromBounds(boundsBySource, ["missing"])).toBeNull();
+    expect(collectSelectionGeometryFromBounds(boundsBySource, ["missing"], scene)).toBeNull();
     expect(collectSourceReferenceBounds(scene).get("matrix")).toMatchObject({
       minX: boundsBySource.get("cell")?.minX
     });
@@ -827,7 +802,7 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { points: { enabled: false }, grid: { enabled: false } }
+      settings: { points: { enabled: false } }
     });
 
     const selection = selectionFromBounds(0, 13, 10, 23);
@@ -952,11 +927,9 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
-    // Moved selection corner lands at (29, 29), 1pt from the circle center
-    // (30, 30); the nearest same-role target is the bounds corner at (25, 25).
     const snapped = snapSelectionTranslation({
       context,
       selection: selectionFromBounds(14, 14, 24, 24),
@@ -976,11 +949,9 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
-    // Selection is 10 wide like the circle bounds [25,35]; after the +1 snap
-    // both edges and the center align with both circles.
     const snapped = snapSelectionTranslation({
       context,
       selection: selectionFromBounds(24, 0, 34, 10),
@@ -996,7 +967,6 @@ describe("edit snapping core", () => {
     expect(pointLines.every((line) => line.role === "corner")).toBe(true);
     expect(pointLines.map((line) => line.points[0].x).sort((a, b) => a - b)).toEqual([25, 35]);
     for (const line of pointLines) {
-      // 2 selection corners + 2 corners per circle, sorted along the guide
       expect(line.points).toHaveLength(6);
       expect(line.points[0].y).toBeCloseTo(0, 6);
       expect(line.points[5].y).toBeCloseTo(145, 6);
@@ -1012,11 +982,9 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
-    // Selection is 12 wide: its center x = 30 matches the circles' centers
-    // exactly, while its edges (24, 36) match nothing.
     const snapped = snapSelectionTranslation({
       context,
       selection: selectionFromBounds(24, 0, 36, 10),
@@ -1040,10 +1008,11 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
-    const result = snapHandlePosition({ context, point: wp(24.5, 25.5) });
+    const result = snapHandlePosition({ context, point: wp(24.5, 30.5) });
+    expect(result.snappedPoint).toEqual(wp(25, 25));
     const pointerLines = result.lines.filter(
       (line): line is Extract<typeof line, { type: "pointer" }> => line.type === "pointer"
     );
@@ -1060,11 +1029,9 @@ describe("edit snapping core", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
-    // The far circle offers a smaller x offset (2.5 vs 3), but it sits ~300pt
-    // away; the near circle's corner should win.
     const snapped = snapSelectionTranslation({
       context,
       selection: selectionFromBounds(0, 0, 10, 10),

@@ -11,9 +11,13 @@ import type {
 
 export type ToolMode =
   | "select"
+  | "lasso"
+  | "erase"
   | "magnify"
   | "addBucket"
   | "addNode"
+  | "addPoint"
+  | "addImage"
   | "addMatrix"
   | "addShape"
   | "addPath"
@@ -23,19 +27,11 @@ export type ToolMode =
   | "addRect"
   | "addEllipse"
   | "addCircle"
+  | "addArc"
   | "addArrow"
   | "addBezier";
 export type CanvasDragKind = "element" | "resize" | "rotate" | "handle" | "pan" | "marquee" | "tool-create";
 export type CanvasAid = "grid" | "rulers" | "guides" | "transparencyGrid" | "documentBounds";
-export type SnapMode = "grid" | "guides" | "points" | "gaps";
-
-export type SnapModes = {
-  grid: boolean;
-  guides: boolean;
-  points: boolean;
-  gaps: boolean;
-};
-
 export type ZoomRequestDirection = "in" | "out";
 
 export type DeveloperLogEntry = {
@@ -69,6 +65,12 @@ export type CanvasTransform = {
   scale: number;
 };
 
+export type CanvasView = {
+  scale: number;
+  centerX: number;
+  centerY: number;
+};
+
 export type HistoryEntry = {
   kind:
     | "move"
@@ -81,21 +83,15 @@ export type HistoryEntry = {
     | "reorder"
     | "align"
     | "distribute"
-    | "flatten-foreach";
+    | "flatten-foreach"
+    | "freehand-fit";
   label: string;
-  /** Optional key used to coalesce drag updates into one undo step. */
   mergeKey?: string;
-  /** Patches to apply to go backward (undo). */
   backward: SourcePatch[];
-  /** Patches to apply to go forward (redo). */
   forward: SourcePatch[];
-  /** Source before the action (for full undo). */
   sourceBefore: string;
-  /** Source after the action (for full redo). */
   sourceAfter: string;
-  /** Selection before the action, when the edit action originated from WYSIWYG state. */
   selectedElementIdsBefore?: string[];
-  /** Selection after the action, when the edit action originated from WYSIWYG state. */
   selectedElementIdsAfter?: string[];
 };
 
@@ -115,6 +111,8 @@ export type FileRevision = {
 
 export type ExternalChangeStatus = "none" | "changed" | "missing" | "permission-needed" | "error";
 
+export type StatementMark = { from: number; to: number; text: string };
+
 export type DocumentSession = {
   id: string;
   title: string;
@@ -126,17 +124,15 @@ export type DocumentSession = {
   pendingRequestId: string | null;
   lastEditChangedSourceIds: string[] | null;
   lastEditChangeToken: number;
-  /** Source patches from the most recent WYSIWYG edit action (for surgical CodeMirror updates). */
   lastEditPatches: ReadonlyArray<{ oldSpan: { from: number; to: number }; newSpan: { from: number; to: number }; replacement: string }> | null;
-  /** Source revision that `lastEditPatches` are based on. */
   lastEditPatchBaseRevision: number | null;
-  /** Last warning surfaced by edit-action dispatch (unsupported/error/partial fallback). */
   lastEditWarningMessage: string | null;
-  /** Monotonic token bumped when warning message changes or re-emits. */
   lastEditWarningToken: number;
-  history: HistoryEntry[];
-  historyIndex: number;
+  lastStep: HistoryEntry | null;
+  historyStep: number;
   selectedElementIds: ReadonlySet<string>;
+  lockedStatements: StatementMark[];
+  hiddenStatements: StatementMark[];
   focusedScopeId: string | null;
   activeHandleId: string | null;
   fileRef: DocumentFileRef | null;
@@ -167,43 +163,33 @@ export type WorkspacePersistedState = {
 };
 
 export type WorkspaceEphemeralState = {
-  // ── canvas slice ─────────────────────────────────────────────────────────────
   toolMode: ToolMode;
   canvasTransform: CanvasTransform;
+  canvasView: CanvasView | null;
+  pendingViewportRestore: { source: string; view: CanvasView | null; fitToContent: boolean } | null;
   hoveredElementId: string | null;
   activeCanvasDragKind: CanvasDragKind | null;
-  /** Source id currently being edited via source-number scrubbing. */
   activeSourceScrubSourceId: string | null;
-  /** Source id currently being edited through the canvas text popup. */
   activeCanvasTextEditSourceId: string | null;
   showGrid: boolean;
   showTransparencyGrid: boolean;
-  snapModes: SnapModes;
   showRulers: boolean;
   showGuides: boolean;
   showDocumentBounds: boolean;
-  freehandSmoothingPx: number;
   bucketFillColor: string;
   selectedAddShape: Exclude<NodeShapePresetId, "custom">;
   selectedAddMatrixRows: number;
   selectedAddMatrixColumns: number;
   creationStrokeColor: string;
   creationFillColor: string;
-  /** Monotonic token used to request a fit-to-content operation from CanvasPanel. */
   fitToContentRequestToken: number;
-  /** Whether the canvas is tracking content bounds as the view changes. */
   fitToContentModeActive: boolean;
-  /** Current canvas scale produced by fit-to-content, when measurable. */
   canvasFitToContentScale: number | null;
-  /** Monotonic token used to request zoom operations from CanvasPanel. */
   zoomRequestToken: number;
   zoomRequestDirection: ZoomRequestDirection | null;
-  /** Monotonic token used to request an absolute canvas zoom scale. */
   zoomScaleRequestToken: number;
   zoomScaleRequestValue: number | null;
-  canvasStatusHint: string | null;
 
-  // ── layout slice ─────────────────────────────────────────────────────────────
   showSourcePanel: boolean;
   showInspectorPanel: boolean;
   showObjectsPanel: boolean;
@@ -212,41 +198,30 @@ export type WorkspaceEphemeralState = {
   showAssistantPanel: boolean;
   rightSidebarTab: "inspector" | "objects" | "styles" | "assistant";
 
-  // ── debug ─────────────────────────────────────────────────────────────────────
   showDevPanel: boolean;
   developerLogs: DeveloperLogEntry[];
   snapDebug: DeveloperSnapDebugState | null;
 };
 
 export type EditorState = {
-  // ── document slice ──────────────────────────────────────────────────────────
   source: string;
   sourceRevision: number;
   activeFigureId: string | null;
   snapshot: SessionSnapshot;
-  /** Request ID of the most recently triggered compute; null if up-to-date. */
   pendingRequestId: string | null;
-  /** Latest edit-derived source ids changed by WYSIWYG actions (used for drag invalidation hints). */
   lastEditChangedSourceIds: string[] | null;
-  /** Monotonic token incremented when `lastEditChangedSourceIds` is updated. */
   lastEditChangeToken: number;
-  /** Source patches from the most recent WYSIWYG edit action (for surgical CodeMirror updates). */
   lastEditPatches: ReadonlyArray<{ oldSpan: { from: number; to: number }; newSpan: { from: number; to: number }; replacement: string }> | null;
-  /** Source revision that `lastEditPatches` are based on. */
   lastEditPatchBaseRevision: number | null;
-  /** Last warning surfaced by edit-action dispatch (unsupported/error/partial fallback). */
   lastEditWarningMessage: string | null;
-  /** Monotonic token bumped when warning message changes or re-emits. */
   lastEditWarningToken: number;
 
-  // ── history slice ────────────────────────────────────────────────────────────
-  /** WYSIWYG undo history (code edits use CodeMirror's built-in history). */
-  history: HistoryEntry[];
-  /** Points to the last applied entry; -1 means nothing to undo. */
-  historyIndex: number;
+  lastStep: HistoryEntry | null;
+  historyStep: number;
 
-  // ── selection slice ──────────────────────────────────────────────────────────
   selectedElementIds: ReadonlySet<string>;
+  lockedElementIds: ReadonlySet<string>;
+  hiddenElementIds: ReadonlySet<string>;
   focusedScopeId: string | null;
   activeHandleId: string | null;
   activeDocumentId: string;
@@ -255,43 +230,33 @@ export type EditorState = {
   workspaceVersion: number;
   recentDocumentIds: string[];
 
-  // ── canvas slice ─────────────────────────────────────────────────────────────
   toolMode: ToolMode;
   canvasTransform: CanvasTransform;
+  canvasView: CanvasView | null;
+  pendingViewportRestore: { source: string; view: CanvasView | null; fitToContent: boolean } | null;
   hoveredElementId: string | null;
   activeCanvasDragKind: CanvasDragKind | null;
-  /** Source id currently being edited via source-number scrubbing. */
   activeSourceScrubSourceId: string | null;
-  /** Source id currently being edited through the canvas text popup. */
   activeCanvasTextEditSourceId: string | null;
   showGrid: boolean;
   showTransparencyGrid: boolean;
-  snapModes: SnapModes;
   showRulers: boolean;
   showGuides: boolean;
   showDocumentBounds: boolean;
-  freehandSmoothingPx: number;
   bucketFillColor: string;
   selectedAddShape: Exclude<NodeShapePresetId, "custom">;
   selectedAddMatrixRows: number;
   selectedAddMatrixColumns: number;
   creationStrokeColor: string;
   creationFillColor: string;
-  /** Monotonic token used to request a fit-to-content operation from CanvasPanel. */
   fitToContentRequestToken: number;
-  /** Whether the canvas is tracking content bounds as the view changes. */
   fitToContentModeActive: boolean;
-  /** Current canvas scale produced by fit-to-content, when measurable. */
   canvasFitToContentScale: number | null;
-  /** Monotonic token used to request zoom operations from CanvasPanel. */
   zoomRequestToken: number;
   zoomRequestDirection: ZoomRequestDirection | null;
-  /** Monotonic token used to request an absolute canvas zoom scale. */
   zoomScaleRequestToken: number;
   zoomScaleRequestValue: number | null;
-  canvasStatusHint: string | null;
 
-  // ── layout slice ─────────────────────────────────────────────────────────────
   showSourcePanel: boolean;
   showInspectorPanel: boolean;
   showObjectsPanel: boolean;
@@ -300,15 +265,14 @@ export type EditorState = {
   showAssistantPanel: boolean;
   rightSidebarTab: "inspector" | "objects" | "styles" | "assistant";
 
-  // ── debug ─────────────────────────────────────────────────────────────────────
   showDevPanel: boolean;
   developerLogs: DeveloperLogEntry[];
   snapDebug: DeveloperSnapDebugState | null;
 };
 
 export type EditorAction =
-  // Document
   | { type: "CODE_EDITED"; source: string }
+  | { type: "SOURCE_REPLACED"; source: string; selectedElementIds: ReadonlySet<string> }
   | { type: "SET_ACTIVE_FIGURE"; figureId: string | null; documentId?: string }
   | { type: "NEW_DOCUMENT"; source?: string; title?: string }
   | { type: "SWITCH_DOCUMENT"; documentId: string }
@@ -343,9 +307,9 @@ export type EditorAction =
         indentSize?: 2 | 4;
         propertyWriteMode?: "commit" | "preview" | "drag-frame" | "drag-end";
       };
-      /** False for transient UI previews that should not affect undo/redo history. */
       recordInHistory?: boolean;
       precomputedSource?: string;
+      precomputedAgainstGestureBase?: boolean;
       precomputedResult?: Extract<EditActionResult, { kind: "success" | "partial" }>;
     }
   | {
@@ -353,6 +317,15 @@ export type EditorAction =
       documentId?: string;
       source: string;
       changedSourceIds?: string[] | null;
+    }
+  | {
+      type: "REPLACE_FREEHAND_RESULT";
+      historyMergeKey?: string;
+      historyLabel?: string;
+      from: number;
+      before: string;
+      after: string;
+      expectedSourceRevision: number;
     }
   | { type: "COMPUTE_REQUESTED"; requestId: string; documentId?: string }
   | { type: "SNAPSHOT_READY"; requestId: string; snapshot: SessionSnapshot; documentId?: string }
@@ -383,22 +356,20 @@ export type EditorAction =
       historyMergeKey?: string;
     }
   | { type: "ASSISTANT_SET_ERROR"; documentId?: string; message: string | null }
-  // History
-  | { type: "UNDO" }
-  | { type: "REDO" }
-  // Selection
+  | { type: "SET_STATEMENT_MARK"; mark: "locked" | "hidden"; id: string; on: boolean }
+  | { type: "RESTORE_STATEMENT_MARKS"; locked: StatementMark[]; hidden: StatementMark[] }
   | { type: "SELECT"; id: string; additive: boolean }
   | { type: "SELECT_RANGE"; ids: string[] }
   | { type: "CLEAR_SELECTION"; preserveFocusedScope?: boolean }
   | { type: "SET_FOCUSED_SCOPE"; scopeId: string | null }
   | { type: "SET_ACTIVE_HANDLE"; handleId: string | null }
-  // Canvas
   | { type: "SET_TOOL_MODE"; mode: ToolMode }
+  | { type: "RESTORE_CANVAS_VIEWPORT"; restore: EditorState["pendingViewportRestore"] }
   | { type: "SET_CANVAS_TRANSFORM"; transform: CanvasTransform }
+  | { type: "SET_CANVAS_VIEW"; view: CanvasView }
   | { type: "SET_HOVERED_ELEMENT"; id: string | null }
   | { type: "SET_ACTIVE_CANVAS_DRAG"; kind: CanvasDragKind | null }
   | { type: "SET_ACTIVE_CANVAS_TEXT_EDIT"; sourceId: string | null }
-  | { type: "SET_FREEHAND_SMOOTHING"; value: number }
   | { type: "SET_BUCKET_FILL_COLOR"; value: string }
   | { type: "SET_ADD_SHAPE_PRESET"; value: Exclude<NodeShapePresetId, "custom"> }
   | { type: "SET_ADD_MATRIX_PRESET"; rows: number; columns: number }
@@ -406,17 +377,13 @@ export type EditorAction =
   | { type: "SET_CREATION_FILL_COLOR"; value: string }
   | { type: "SET_ACTIVE_SOURCE_SCRUB"; sourceId: string | null }
   | { type: "TOGGLE_CANVAS_AID"; aid: CanvasAid }
-  | { type: "TOGGLE_SNAP_MODE"; mode: SnapMode }
   | { type: "REQUEST_FIT_TO_CONTENT" }
   | { type: "SET_FIT_TO_CONTENT_MODE"; active: boolean }
   | { type: "SET_CANVAS_FIT_TO_CONTENT_SCALE"; scale: number | null }
   | { type: "REQUEST_ZOOM"; direction: ZoomRequestDirection }
   | { type: "REQUEST_ZOOM_SCALE"; scale: number }
-  | { type: "SET_CANVAS_STATUS_HINT"; hint: string | null }
-  // Layout
   | { type: "TOGGLE_PANEL"; panel: "source" | "inspector" }
   | { type: "SYNC_LAYOUT_STATE"; sourceVisible: boolean; inspectorVisible: boolean; objectsVisible: boolean; stylesVisible: boolean; figuresVisible: boolean; assistantVisible: boolean; activeRightTab: "inspector" | "objects" | "styles" | "assistant" }
-  // Debug
   | { type: "TOGGLE_DEV_PANEL" }
   | { type: "SET_SNAP_DEBUG"; snapDebug: DeveloperSnapDebugState | null; log?: DeveloperLogEntry }
   | { type: "PUSH_DEVELOPER_LOG"; log: DeveloperLogEntry }

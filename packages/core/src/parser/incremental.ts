@@ -55,9 +55,15 @@ export type IncrementalParseEvaluateResult = {
   stats: IncrementalParseStats;
 };
 
+export type IncrementalParseAppendInput = Pick<
+  IncrementalParseEvaluateInput,
+  "source" | "sourceRevision" | "activeFigureId" | "includeContextDefinitions"
+>;
+
 export type IncrementalParseSession = {
   evaluate: (input: IncrementalParseEvaluateInput) => IncrementalParseEvaluateResult;
-  prime: (parse: ParseTikzResult, options?: Pick<ParseTikzOptions, "activeFigureId" | "includeContextDefinitions"> & { sourceRevision?: number | null }) => void;
+  append: (input: IncrementalParseAppendInput) => IncrementalParseEvaluateResult | null;
+  prime: (parse: ParseTikzResult, options?: Pick<ParseTikzOptions, "activeFigureId" | "includeContextDefinitions"> & { sourceRevision?: number | null; shareFigure?: boolean }) => void;
   reset: () => void;
 };
 
@@ -86,6 +92,7 @@ type CachedIncrementalParseState = {
   diagnosticPartition: ParseDiagnosticPartition;
   tree: Tree;
   treeFresh: boolean;
+  nextStatementIndex: number | null;
 };
 
 const SNIPPET_PREFIX = "\\begin{tikzpicture}\n";
@@ -98,13 +105,14 @@ export function createIncrementalParseSession(): IncrementalParseSession {
 
   const prime = (
     parse: ParseTikzResult,
-    options: Pick<ParseTikzOptions, "activeFigureId" | "includeContextDefinitions"> & { sourceRevision?: number | null } = {}
+    options: Pick<ParseTikzOptions, "activeFigureId" | "includeContextDefinitions"> & { sourceRevision?: number | null; shareFigure?: boolean } = {}
   ): void => {
     cached = buildCache(parse, {
       activeFigureId: options.activeFigureId ?? parse.activeFigureId,
       includeContextDefinitions: options.includeContextDefinitions ?? false,
       sourceRevision: options.sourceRevision ?? null,
-      treeFresh: true
+      treeFresh: true,
+      shareFigure: options.shareFigure
     });
   };
 
@@ -300,7 +308,8 @@ export function createIncrementalParseSession(): IncrementalParseSession {
         statementRefsBySourceId: nextIndex,
         diagnosticPartition: nextDiagnosticPartition,
         tree: cached.tree,
-        treeFresh: false
+        treeFresh: false,
+        nextStatementIndex: cached.nextStatementIndex
       };
       cached = nextCache;
       return {
@@ -348,12 +357,136 @@ export function createIncrementalParseSession(): IncrementalParseSession {
     };
   }
 
+  const append = (input: IncrementalParseAppendInput): IncrementalParseEvaluateResult | null => {
+    if (!cached) {
+      return null;
+    }
+    const appended = appendStatementsToCache(cached, input.source, {
+      activeFigureId: input.activeFigureId,
+      includeContextDefinitions: input.includeContextDefinitions ?? false,
+      sourceRevision: input.sourceRevision ?? null
+    });
+    if (!appended) {
+      return null;
+    }
+    const reusedStatementCount = cached.statementRefsBySourceId.size;
+    cached = appended;
+    return {
+      parse: createParseResultFromCache(appended, input.source),
+      stats: {
+        strategy: "incremental",
+        reparsedStatementCount: appended.statementRefsBySourceId.size - reusedStatementCount,
+        reusedStatementCount
+      }
+    };
+  };
+
   return {
     evaluate,
+    append,
     prime,
     reset: () => {
       cached = null;
     }
+  };
+}
+
+function appendStatementsToCache(
+  cached: CachedIncrementalParseState,
+  source: string,
+  options: { activeFigureId: string | null | undefined; includeContextDefinitions: boolean; sourceRevision: number | null }
+): CachedIncrementalParseState | null {
+  const figureSpan = cached.activeFigureSpan;
+  if (
+    !figureSpan ||
+    cached.nextStatementIndex === null ||
+    options.activeFigureId === null ||
+    (options.activeFigureId ?? cached.activeFigureId) !== cached.activeFigureId ||
+    options.includeContextDefinitions !== cached.includeContextDefinitions ||
+    cached.diagnosticPartition.global.length > 0 ||
+    source.length <= cached.source.length
+  ) {
+    return null;
+  }
+  const added = source.length - cached.source.length;
+  let prefix = 0;
+  while (prefix < cached.source.length && cached.source.charCodeAt(prefix) === source.charCodeAt(prefix)) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < cached.source.length - prefix &&
+    cached.source.charCodeAt(cached.source.length - 1 - suffix) === source.charCodeAt(source.length - 1 - suffix)
+  ) suffix += 1;
+  if (prefix + suffix !== cached.source.length) {
+    return null;
+  }
+  let lastStatementEnd = -1;
+  for (const statement of cached.figure.body) {
+    if (statement.span.from >= figureSpan.from && statement.span.to <= figureSpan.to) {
+      lastStatementEnd = Math.max(lastStatementEnd, statement.span.to);
+    }
+  }
+  const endDelimiter = resolveFigureDelimiterSpans(cached.source, figureSpan).end;
+  if (lastStatementEnd < 0 || prefix < lastStatementEnd || prefix > endDelimiter.from) {
+    return null;
+  }
+
+  const tail = source.slice(lastStatementEnd, endDelimiter.from + added);
+  const snippetSource = `${SNIPPET_PREFIX}${tail}\n${SNIPPET_SUFFIX.slice(1)}`;
+  const snippet = parseTikz(snippetSource, { recover: true, firstStatementIndex: cached.nextStatementIndex });
+  const statements = snippet.figure.body;
+  if (
+    statements.length === 0 ||
+    snippet.nextStatementIndex === undefined ||
+    snippet.diagnostics.some((diagnostic) => diagnostic.severity === "error")
+  ) {
+    return null;
+  }
+  const partition = partitionDiagnostics(snippet.diagnostics, statements);
+  if (partition.global.length > 0) {
+    return null;
+  }
+  const delta = lastStatementEnd - SNIPPET_PREFIX.length;
+  const addedStatements = statements.map((statement) => shiftSpansDeep(statement, delta));
+  const localBySourceId = new Map(cached.diagnosticPartition.localBySourceId);
+  for (const [sourceId, diagnostics] of partition.localBySourceId) {
+    for (const diagnostic of diagnostics) shiftDiagnosticInPlace(diagnostic, delta);
+    localBySourceId.set(sourceId, diagnostics);
+  }
+
+  const insertion: SourcePatch = {
+    oldSpan: { from: prefix, to: prefix },
+    newSpan: { from: prefix, to: prefix + added },
+    replacement: source.slice(prefix, prefix + added)
+  };
+  let addedLines = 0;
+  for (let index = 0; index < insertion.replacement.length; index += 1) {
+    if (insertion.replacement.charCodeAt(index) === 10) addedLines += 1;
+  }
+  const figures = cached.figures.map((previous) => {
+    const figure = shiftSpansDeep(structuredClone(previous), [insertion]);
+    if (previous.span.from >= prefix) figure.startLine += addedLines;
+    if (previous.endSpan.from >= prefix) figure.endLine += addedLines;
+    return figure;
+  });
+  const nextFigureSpan = resolveActiveFigureSpan(figures.map((figure) => figure.span), cached.activeFigureId);
+  if (!nextFigureSpan || nextFigureSpan.from !== figureSpan.from || nextFigureSpan.to !== figureSpan.to + added) {
+    return null;
+  }
+  const figure: TikzFigure = { ...cached.figure, span: nextFigureSpan, body: [...cached.figure.body, ...addedStatements] };
+  return {
+    source,
+    sourceRevision: options.sourceRevision,
+    activeFigureId: cached.activeFigureId,
+    includeContextDefinitions: cached.includeContextDefinitions,
+    figures,
+    activeFigureSpan: nextFigureSpan,
+    contextDefinitions: cached.contextDefinitions,
+    figure,
+    statementRefsBySourceId: buildStatementIndex(figure.body),
+    diagnosticPartition: { localBySourceId, global: [] },
+    tree: cached.tree,
+    treeFresh: false,
+    nextStatementIndex: snippet.nextStatementIndex
   };
 }
 
@@ -541,7 +674,8 @@ function createParseResultFromCache(cache: CachedIncrementalParseState, source: 
     figures: cache.figures,
     activeFigureId: cache.activeFigureId,
     diagnostics: collectDiagnostics(cache.diagnosticPartition),
-    features: FeatureFlags
+    features: FeatureFlags,
+    nextStatementIndex: cache.nextStatementIndex ?? undefined
   };
 }
 
@@ -552,6 +686,7 @@ function buildCache(
     includeContextDefinitions: boolean;
     sourceRevision: number | null;
     treeFresh: boolean;
+    shareFigure?: boolean;
   }
 ): CachedIncrementalParseState {
   const activeFigureSpan = resolveActiveFigureSpan(
@@ -570,11 +705,12 @@ function buildCache(
       options.includeContextDefinitions && activeFigureSpan
         ? getCachedContextDefinitions(parse.source.slice(0, activeFigureSpan.from), collectContextDefinitions)
         : [],
-    figure: structuredClone(parse.figure),
+    figure: options.shareFigure ? parse.figure : structuredClone(parse.figure),
     statementRefsBySourceId: buildStatementIndex(parse.figure.body),
     diagnosticPartition: partition,
     tree: parse.tree,
-    treeFresh: options.treeFresh
+    treeFresh: options.treeFresh,
+    nextStatementIndex: parse.nextStatementIndex ?? null
   };
 }
 

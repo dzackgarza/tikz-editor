@@ -100,3 +100,19 @@
   margin: 4px 2px;
   background: var(--border-lighter);
 }
+
+.submenuExpanded { display: block; }
+
+@media (pointer: coarse) {
+  .root { font-size: 14px; max-width: calc(100vw - 16px); max-height: var(--context-menu-max-height); overflow: auto; }
+  .root > .menu { max-height: var(--context-menu-max-height); }
+  .item { min-height: 44px; font-size: 14px; white-space: normal; }
+  .shortcut { display: none; }
+  .submenuPopup { position: static; padding-left: 12px; }
+  .submenuPopup .menu { min-width: 0; border: 0; box-shadow: none; }
+  .submenu:hover > .submenuPopup { display: none; }
+  .submenu:focus-within > .submenuPopup { display: none; }
+  .submenu > .submenuExpanded,
+  .submenu:hover > .submenuExpanded,
+  .submenu:focus-within > .submenuExpanded { display: block; }
+}

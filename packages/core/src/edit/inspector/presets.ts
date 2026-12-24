@@ -39,7 +39,7 @@ export type PathMorphingDecorationPresetId =
   | "snake"
   | "custom";
 
-export type FillModePresetId = "solid" | "gradient" | "pattern" | "custom";
+export type FillModePresetId = "none" | "solid" | "linear-gradient" | "radial-gradient" | "pattern" | "custom";
 
 export type FillShadingPresetId = "axis" | "radial" | "ball" | "custom";
 
@@ -311,8 +311,10 @@ export const PATH_MORPHING_DECORATION_SUBOPTIONS_BY_PRESET: Partial<
   snake: ["segment length", "amplitude"]
 };
 export const FILL_MODE_OPTIONS: FillModePresetOption[] = [
-  { value: "solid", label: "Solid" },
-  { value: "gradient", label: "Gradient" },
+  { value: "none", label: "None" },
+  { value: "solid", label: "Flat" },
+  { value: "linear-gradient", label: "Linear gradient" },
+  { value: "radial-gradient", label: "Radial gradient" },
   { value: "pattern", label: "Pattern" }
 ];
 export const FILL_SHADING_OPTIONS: FillShadingPresetOption[] = [
@@ -684,16 +686,13 @@ export const SHADOW_ALL_KEYS = [
   "double copy shadow"
 ] as const;
 
-// 1ex = 4.3pt (standard approximation used throughout this codebase)
 const SHADOW_EX_IN_PT = 4.3;
 
 export type ShadowPresetDefaults = {
   xshiftPt: number;
   yshiftPt: number;
   scale: number;
-  /** null means opacity is not written by this preset */
   opacity: number | null;
-  /** null means fill is not written by this preset (uses path's own color) */
   color: string | null;
 };
 

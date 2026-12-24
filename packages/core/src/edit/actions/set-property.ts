@@ -1,3 +1,4 @@
+import { tikzColorValue } from "../color-value.js";
 import type { EditActionResultLike } from "../result-types.js";
 import { parseOptionListRaw } from "../../options/parse.js";
 import { applyOptionMutationsToTarget, normalizeOptionKey, rewriteOptionListMutations, type OptionMutation } from "../option-mutations.js";
@@ -82,7 +83,13 @@ export function applySetPropertyActionRaw(
   if (removePrimaryKey) {
     mutations.set(key, { kind: "remove" });
   } else {
-    mutations.set(key, { kind: "set", value: action.value });
+    const colorKey = key === "draw" || key === "fill" || key === "text";
+    const color = colorKey ? tikzColorValue(action.value) : null;
+    mutations.set(key, { kind: "set", value: color?.color ?? action.value });
+    const opacity = color?.opacity ?? null;
+    if (opacity !== null) {
+      mutations.set(`${key} opacity`, opacity < 1 ? { kind: "set", value: String(opacity) } : { kind: "remove" });
+    }
   }
   const rewritten = applyOptionMutationsToTarget(source, resolved.target, mutations);
   if (!rewritten) {

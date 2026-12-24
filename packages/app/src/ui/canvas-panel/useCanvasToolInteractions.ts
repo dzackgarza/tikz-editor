@@ -1,18 +1,29 @@
-import { useCallback, useEffect, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { viewportPoint, clientPoint as makeClientPoint, worldPoint, pt, px } from "tikz-editor/coords/index";
 import { buildSnapContext, resolveSnapSettings, snapToolPointer, type SnapGuideInput, type SnapLine, type SnapSettingsPatch } from "tikz-editor/edit/snapping";
-import type { NodeAnchorTarget } from "tikz-editor/semantic/types";
+import type { EditHandle, NodeAnchorTarget } from "tikz-editor/semantic/types";
+import type { PointTarget } from "./point-target";
 import type { ClientPoint, WorldBounds, WorldPoint } from "../coords/types";
 import type { CanvasTransform, ToolMode } from "../../store/types";
 import { resolveEndpointAnchorSnap } from "./endpoint-anchor-snap";
-import { clientToWorldPoint, distanceSquared } from "./geometry";
+import { arcThroughThree, circleOnDiameter, circleThroughThree, clientToWorldPoint, distanceSquared } from "./geometry";
+import { useSettingsStore } from "../../settings/useSettingsStore";
+import { activeSnapRules } from "../../settings/types";
+import type { EditAction, ElementTemplate } from "tikz-editor/edit/actions";
 import { createPathToolDraft, pathToolCloseRadiusWorld, pathToolCurrentPoint, pathToolShouldClose } from "./path-tool";
 import { resolvePathEndpointSnap } from "./path-endpoint-snap";
+import { resolveLabelHostSnap } from "./label-host-snap";
+import { DEFAULT_NODE_TEXT } from "tikz-editor/edit/element-templates";
 import { createFreehandToolDraft } from "./freehand-tool";
 import { isToolCreateMode } from "../tool-config";
-import { formatTooltipCoordinateRows } from "./interaction-helpers";
+import { continueArcSweep, formatTooltipCoordinateRows, nodeAnchorTargetLabel, withSnapTarget } from "./interaction-helpers";
+import { arcTargetLines, arcToolRules, resolveArcToolPoint } from "./arc-tool";
 import type { MatrixCellAnchorHint } from "./endpoint-anchor-snap";
 import type {
+  ArcDraft,
+  TapConstruction,
+  TapDraft,
+  ApplyActionFeedback,
   ApplyActionWithFeedbackFn,
   CanvasDispatch,
   CanvasEditParseOptions,
@@ -37,12 +48,17 @@ export type UseCanvasToolInteractionsArgs = {
   closeTextEditingSession: () => void;
   startMarqueeSelection: (pointerId: number, clientPoint: ClientPoint, additiveSelection: boolean) => boolean;
   pendingTouchViewportRef: MutableRefObject<PendingTouchViewport | null>;
+  selectionLocked: boolean;
   suppressNextBackgroundClickRef: MutableRefObject<boolean>;
   svgResult: CanvasSnapshot["svg"];
   setDragState: ValueSetter<DragState | null>;
   canvasTransform: CanvasTransform;
   interactionSvgRef: RefObject<SVGSVGElement | null>;
   pendingBezier: PendingBezier | null;
+  arcDraft: ArcDraft | null;
+  setArcDraft: StateSetter<ArcDraft | null>;
+  tapDraft: TapDraft | null;
+  setTapDraft: StateSetter<TapDraft | null>;
   snapshot: CanvasSnapshot;
   source: string;
   setWarning: StateSetter<string | null>;
@@ -65,16 +81,25 @@ export type UseCanvasToolInteractionsArgs = {
   setFreehandDraft: StateSetter<FreehandToolDraft | null>;
   setMagnifierState: StateSetter<MagnifierState | null>;
   setDragCursorLock: StateSetter<string | null>;
+  pointTargetAt: (world: WorldPoint) => PointTarget | null;
+  fingerHeld: () => boolean;
+  beginPointMove: (handle: EditHandle, pointerId: number) => boolean;
+  armPointHold: (hold: { pointerId: number; world: WorldPoint; target: WorldPoint | null }) => void;
   magnifierState: MagnifierState | null;
   pathDraftRef: MutableRefObject<PathToolDraft | null>;
   finalizePathDraft: (closed: boolean) => void;
-  queueSelectionForAddedElement: (preferredWorld: WorldPoint, preferredSourceId?: string) => void;
+  queueSelectionForAddedElement: (preferredWorld: WorldPoint, preferredSourceId?: string, editText?: boolean) => void;
   applyActionWithFeedback: ApplyActionWithFeedbackFn;
+  placeTextInEdit: (action: EditAction, at: WorldPoint) => ApplyActionFeedback;
+  discardUntypedText: () => boolean;
+  removeEmptiedText: () => boolean;
+  textInEdit: boolean;
   pendingAddedSelectionRef: MutableRefObject<PendingAddedSelection | null>;
   dispatch: CanvasDispatch;
   selectedAddMatrixRows: number;
   selectedAddMatrixColumns: number;
   creationStrokeColor: string;
+  creationFillColor: string;
   pathDraft: PathToolDraft | null;
   pathSegmentDraft: Extract<DragState, { kind: "tool-path-segment" }> | null;
   dragRef: MutableRefObject<DragState | null>;
@@ -84,6 +109,10 @@ export type UseCanvasToolInteractionsArgs = {
   parseOptions: CanvasEditParseOptions;
 };
 
+function objectSnapping(snapSettingsPatch: SnapSettingsPatch, event: { ctrlKey: boolean; metaKey: boolean }): boolean {
+  return snapSettingsPatch.objects?.enabled === true && !event.ctrlKey && !event.metaKey;
+}
+
 export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
   const {
     viewportRef,
@@ -91,12 +120,17 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
     closeTextEditingSession,
     startMarqueeSelection,
     pendingTouchViewportRef,
+    selectionLocked,
     suppressNextBackgroundClickRef,
     svgResult,
     setDragState,
     canvasTransform,
     interactionSvgRef,
     pendingBezier,
+    arcDraft,
+    setArcDraft,
+    tapDraft,
+    setTapDraft,
     snapshot,
     source,
     setWarning,
@@ -119,6 +153,10 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
     setFreehandDraft,
     setMagnifierState,
     setDragCursorLock,
+    pointTargetAt,
+    fingerHeld,
+    beginPointMove,
+    armPointHold,
     magnifierState,
     pathDraftRef,
     finalizePathDraft,
@@ -129,26 +167,39 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
     selectedAddMatrixRows,
     selectedAddMatrixColumns,
     creationStrokeColor,
+    creationFillColor,
     pathDraft,
     pathSegmentDraft,
     dragRef,
     toolDraft,
     bezierBendDraft,
     freehandDraft,
-    parseOptions
+    parseOptions,
+    placeTextInEdit,
+    discardUntypedText,
+    removeEmptiedText,
+    textInEdit
   } = args;
+  const [deferredTextPress, setDeferredTextPress] = useState<{ world: WorldPoint; ctrlKey: boolean; metaKey: boolean } | null>(null);
+  const labelHostAt = useCallback(
+    (event: { ctrlKey: boolean; metaKey: boolean }, world: WorldPoint) =>
+      toolMode === "addNode" && objectSnapping(snapSettingsPatch, event) && snapshot.source === source
+        ? resolveLabelHostSnap({ pointerWorld: world, zoom: canvasTransform.scale, editHandles: snapshot.editHandles, source, parseOptions })
+        : null,
+    [canvasTransform.scale, parseOptions, snapSettingsPatch, snapshot.editHandles, snapshot.source, source, toolMode]
+  );
   const finalizePendingTouchViewportTap = useCallback(
     (pointerId: number) => {
       const pending = pendingTouchViewportRef.current;
       if (pending?.pointerId !== pointerId) return false;
       clearTimeout(pending.timer);
       pendingTouchViewportRef.current = null;
-      if (!pending.additiveSelection) {
+      if (!pending.additiveSelection && !selectionLocked) {
         dispatch({ type: "CLEAR_SELECTION" });
       }
       return true;
     },
-    [dispatch, pendingTouchViewportRef]
+    [dispatch, pendingTouchViewportRef, selectionLocked]
   );
 
   useEffect(() => {
@@ -200,6 +251,8 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         !pendingBezier &&
         !freehandDraft &&
         (toolMode === "addNode" ||
+          toolMode === "addPoint" ||
+          toolMode === "addImage" ||
           toolMode === "addMatrix" ||
           (isToolCreateMode(toolMode) && toolMode !== "addFreehand"));
 
@@ -211,10 +264,10 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       setDragTooltip({
         kind: "tool-create",
         anchor: makeClientPoint(px(event.clientX), px(event.clientY)),
-        rows: formatTooltipCoordinateRows(point)
+        rows: formatTooltipCoordinateRows(point, snapSettingsPatch.latticeTransform)
       });
     },
-    [bezierBendDraft, freehandDraft, pathDraft, pathSegmentDraft, pendingBezier, setDragTooltip, toolDraft, toolMode]
+    [bezierBendDraft, freehandDraft, pathDraft, pathSegmentDraft, pendingBezier, setDragTooltip, snapSettingsPatch.latticeTransform, toolDraft, toolMode]
   );
 
   const onBackgroundClick = useCallback(
@@ -223,7 +276,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         suppressNextBackgroundClickRef.current = false;
         return;
       }
-      if (toolMode !== "select" || event.target !== event.currentTarget) {
+      if ((toolMode !== "select" && toolMode !== "lasso") || event.target !== event.currentTarget) {
         return;
       }
       if (event.shiftKey || event.ctrlKey || event.metaKey) {
@@ -233,6 +286,132 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
     },
     [dispatch, suppressNextBackgroundClickRef, toolMode]
   );
+
+  const toolSnapContextNow = useCallback(
+    () =>
+      snapshot.scene
+        ? buildSnapContext({
+            sceneElements: snapshot.scene.elements,
+            selectedSourceIds: [],
+            guides: snapGuideInput,
+            settings: snapSettingsPatch,
+            zoom: canvasTransform.scale,
+            viewportWorld: viewportWorldBounds
+          })
+        : null,
+    [canvasTransform.scale, snapGuideInput, snapSettingsPatch, snapshot.scene, viewportWorldBounds]
+  );
+
+  const placeTapObject = useCallback(
+    (
+      world: WorldPoint,
+      modifiers: { ctrlKey: boolean; metaKey: boolean },
+      toolSnapContext: ReturnType<typeof toolSnapContextNow>,
+      previewWorld: WorldPoint | null
+    ): boolean => {
+      setDragTooltip(null);
+      const bypassSnap = modifiers.ctrlKey || modifiers.metaKey;
+      const snapResult = toolSnapContext
+          ? snapToolPointer({
+              context: toolSnapContext,
+              pointer: world,
+              kind: "node",
+              modifiers: { ctrlOrMeta: bypassSnap }
+            })
+          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[] };
+      const snapSettings = resolveSnapSettings(snapSettingsPatch);
+      const previewToleranceWorld = snapSettings.thresholdPx / Math.max(canvasTransform.scale, 1e-6);
+      const previewMatchesClick =
+        !bypassSnap &&
+        previewWorld != null &&
+        distanceSquared(world, previewWorld) <= previewToleranceWorld * previewToleranceWorld;
+      const labelHost = toolMode === "addNode" ? labelHostAt(modifiers, world) : null;
+      const nodeAt = labelHost?.world ?? (previewMatchesClick ? previewWorld : snapResult.snappedPoint ?? world);
+      const imageFileName = toolMode === "addImage" ? window.prompt("Image path relative to this document:") : null;
+      if (toolMode === "addImage" && !imageFileName) return false;
+      if (imageFileName && (!/^[A-Za-z0-9_./ -]+\.(?:png|jpe?g|svg)$/iu.test(imageFileName.trim()) || imageFileName.includes("..") || imageFileName.startsWith("/"))) {
+        setWarning("Image path must name a relative PNG, JPEG, or SVG file.");
+        return false;
+      }
+      setSnapLines(snapResult.lines);
+      logSnapDebug({
+        phase: "tool-add-node",
+        snapshotMatchesSource: true,
+        dragKind: null,
+        context: toolSnapContext,
+        rawPoint: world,
+        snappedPoint: nodeAt,
+        offset: snapResult.offset,
+        lines: snapResult.lines
+      });
+      const action: EditAction = labelHost ? {
+        kind: "addPathAttachedNode",
+        elementId: labelHost.sourceId,
+        point: nodeAt,
+        text: DEFAULT_NODE_TEXT,
+        textColor: creationStrokeColor
+      } : {
+        kind: "addElement",
+        template: toolMode === "addMatrix"
+          ? {
+              kind: "matrix",
+              rows: selectedAddMatrixRows,
+              columns: selectedAddMatrixColumns,
+              matrixKind: "nodes"
+            }
+          : toolMode === "addPoint"
+            ? { kind: "filledCircle", edge: worldPoint(pt(nodeAt.x + 1), pt(nodeAt.y)) }
+            : toolMode === "addImage"
+              ? { kind: "image", fileName: imageFileName! }
+            : { kind: "node", textColor: creationStrokeColor },
+        at: nodeAt
+      };
+      if (toolMode === "addPoint" || toolMode === "addImage") queueSelectionForAddedElement(nodeAt);
+      const ok = toolMode === "addNode" ? placeTextInEdit(action, nodeAt) : applyActionWithFeedback(action);
+      if (!ok.sourceChanged) {
+        pendingAddedSelectionRef.current = null;
+        return false;
+      }
+      setToolDraft(null);
+      setToolCursorWorld(null);
+      setSnapLines([]);
+      return true;
+    },
+    [
+      applyActionWithFeedback,
+      canvasTransform.scale,
+      creationStrokeColor,
+      labelHostAt,
+      logSnapDebug,
+      pendingAddedSelectionRef,
+      placeTextInEdit,
+      queueSelectionForAddedElement,
+      selectedAddMatrixColumns,
+      selectedAddMatrixRows,
+      setDragTooltip,
+      setSnapLines,
+      setToolCursorWorld,
+      setToolDraft,
+      setWarning,
+      snapSettingsPatch,
+      toolMode
+    ]
+  );
+
+  useEffect(() => {
+    if (!deferredTextPress || snapshot.source !== source || removeEmptiedText()) return;
+    setDeferredTextPress(null);
+    if (toolMode === "addNode") placeTapObject(deferredTextPress.world, deferredTextPress, toolSnapContextNow(), null);
+  }, [deferredTextPress, placeTapObject, removeEmptiedText, snapshot.source, source, toolMode, toolSnapContextNow]);
+
+  const textToolQuiet = toolMode === "addNode" && textInEdit;
+  useEffect(() => {
+    if (!textToolQuiet) return;
+    setNodeAnchorOverlay(null);
+    setToolCursorWorld(null);
+    setSnapLines([]);
+    setDragTooltip(null);
+  }, [setDragTooltip, setNodeAnchorOverlay, setSnapLines, setToolCursorWorld, textToolQuiet]);
 
   const onInteractionPointerDown = useCallback(
     (event: ReactPointerEvent<SVGSVGElement>) => {
@@ -250,7 +429,6 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         try {
           event.currentTarget.setPointerCapture(event.pointerId);
         } catch {
-          // Ignore capture failures; magnifier still works while the pointer remains over the canvas.
         }
         const viewport = viewportRef.current;
         if (!viewport) {
@@ -267,7 +445,8 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         return;
       }
 
-      const canPan = event.button === 1 || (event.button === 0 && event.altKey);
+      const canPan = event.button === 1 || (event.button === 0 && event.altKey) ||
+        (event.pointerType === "touch" && toolMode !== "select" && toolMode !== "lasso");
       if (canPan) {
         const clientPoint = makeClientPoint(px(event.clientX), px(event.clientY));
         setDragState({
@@ -280,7 +459,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         return;
       }
 
-      if (event.button === 0 && toolMode !== "select") {
+      if (event.button === 0 && toolMode !== "select" && toolMode !== "lasso" && toolMode !== "erase") {
         const clientPoint = makeClientPoint(px(event.clientX), px(event.clientY));
         const world = clientToWorldPoint(clientPoint, interactionSvgRef.current, svgResult.viewBox);
         if (!world) {
@@ -295,6 +474,14 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
           event.preventDefault();
           return;
         }
+        const pointTarget = event.pointerType === "touch" ? null : pointTargetAt(world);
+        if (pointTarget?.movable && fingerHeld()) {
+          beginPointMove(pointTarget.handle, event.pointerId);
+          setToolCursorWorld(null);
+          setSnapLines([]);
+          event.preventDefault();
+          return;
+        }
         const drawDragKind: DragState["kind"] =
           toolMode === "addPath"
             ? "tool-path-segment"
@@ -303,7 +490,12 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
             : toolMode === "addBezier" && pendingBezier
               ? "tool-bezier-bend"
               : "tool-create";
-        if (snapshot.source !== source) {
+        if (toolMode === "addNode" && (discardUntypedText() || removeEmptiedText() || snapshot.source !== source)) {
+          setDeferredTextPress({ world, ctrlKey: event.ctrlKey, metaKey: event.metaKey });
+          event.preventDefault();
+          return;
+        }
+        if (snapshot.source !== source && toolMode !== "addFreehand") {
           setWarning("Wait for recompute to finish before starting a draw gesture.");
           setSnapLines([]);
           logSnapDebug({
@@ -316,28 +508,18 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
           });
           return;
         }
-        const shouldSnapToolStart = toolMode !== "addFreehand";
-        const toolSnapContext = shouldSnapToolStart && snapshot.scene
-          ? buildSnapContext({
-              sceneElements: snapshot.scene.elements,
-              selectedSourceIds: [],
-              guides: snapGuideInput,
-              settings: snapSettingsPatch,
-              zoom: canvasTransform.scale,
-              viewportWorld: viewportWorldBounds
-            })
-          : null;
-        const startSnapResult = toolSnapContext && shouldSnapToolStart
+        const toolSnapContext = toolSnapContextNow();
+        const startSnapResult = toolSnapContext && toolMode !== "addFreehand"
           ? snapToolPointer({
               context: toolSnapContext,
               pointer: world,
               kind: toolMode === "addPath" ? "line-end" : "node",
               modifiers: { ctrlOrMeta: event.ctrlKey || event.metaKey }
             })
-          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[] };
+          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[], target: null };
         const snappedStart = startSnapResult.snappedPoint ?? world;
         const lineToolStartAnchorSnap =
-          toolMode === "addLine" || toolMode === "addArrow" || toolMode === "addPath"
+          objectSnapping(snapSettingsPatch, event) && (toolMode === "addLine" || toolMode === "addArrow" || toolMode === "addPath")
             ? resolveEndpointAnchorSnap({
                 pointerWorld: world,
                 zoom: toolSnapContext?.zoom ?? canvasTransform.scale,
@@ -351,14 +533,77 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         setToolCursorWorld(resolvedStart);
         event.preventDefault();
 
+        const { circleConstruction, arcConstruction } = useSettingsStore.getState().settings.toolbar;
+        const construction: TapConstruction | null = toolMode === "addCircle"
+          ? circleConstruction === "diameter" ? "circle-diameter" : circleConstruction === "three-points" ? "circle-three-points" : null
+          : toolMode === "addArc" && arcConstruction === "three-points" ? "arc-three-points" : null;
+        if (construction) {
+          const points = [...(tapDraft?.construction === construction ? tapDraft.points : []), resolvedStart];
+          if (points.length < (construction === "circle-diameter" ? 2 : 3)) {
+            setTapDraft({ construction, points });
+            return;
+          }
+          setTapDraft(null);
+          const [first, second, third] = points;
+          const circle = construction === "circle-diameter" ? circleOnDiameter(first, second) : circleThroughThree(first, second, third);
+          if (!circle) { setWarning("Choose three points that are not on one line."); return; }
+          const center = worldPoint(pt(circle.center.x), pt(circle.center.y));
+          const template: ElementTemplate = construction === "arc-three-points"
+            ? (() => {
+                const { startAngle, sweep } = arcThroughThree(circle.center, first, second, third);
+                return { kind: "arc", start: first, end: third, startAngle, endAngle: startAngle + sweep, strokeColor: creationStrokeColor } as const;
+              })()
+            : { kind: "circle", edge: first, strokeColor: creationStrokeColor, fillColor: creationFillColor };
+          queueSelectionForAddedElement(first);
+          const result = applyActionWithFeedback({ kind: "addElement", template, at: center });
+          if (!result.sourceChanged) pendingAddedSelectionRef.current = null;
+          suppressNextBackgroundClickRef.current = true;
+          setToolCursorWorld(null);
+          setSnapLines([]);
+          return;
+        }
+
+        if (toolMode === "addArc") {
+          const draft = arcDraft;
+          if (draft === null) {
+            setArcDraft({ center: resolvedStart });
+            return;
+          }
+          const arcPoint = resolveArcToolPoint(draft, world, resolvedStart, arcToolRules(event, activeSnapRules(useSettingsStore.getState().settings.canvas).constrainGeometry, snapSettingsPatch, canvasTransform.scale)).point;
+          if (draft.start === undefined) {
+            if (distanceSquared(draft.center, arcPoint) > 1e-8) {
+              setArcDraft({ ...draft, start: arcPoint });
+            }
+            return;
+          }
+          if (distanceSquared(draft.center, world) <= 1e-8) return;
+          queueSelectionForAddedElement(draft.start);
+          const startAngle = Math.atan2(draft.start.y - draft.center.y, draft.start.x - draft.center.x) * 180 / Math.PI;
+          const sweep = continueArcSweep(draft.center, draft.start, continueArcSweep(draft.center, draft.start, draft.sweep ?? 0, world), arcPoint);
+          const result = applyActionWithFeedback({
+            kind: "addElement",
+            template: { kind: "arc", start: draft.start, end: arcPoint, startAngle, endAngle: startAngle + sweep, strokeColor: creationStrokeColor },
+            at: draft.center
+          });
+          if (!result.sourceChanged) {
+            pendingAddedSelectionRef.current = null;
+            return;
+          }
+          setArcDraft(null);
+          suppressNextBackgroundClickRef.current = true;
+          setToolCursorWorld(null);
+          setSnapLines([]);
+          return;
+        }
+
         if (toolMode === "addFreehand") {
-          const nextFreehandDraft = createFreehandToolDraft(resolvedStart, canvasTransform.scale);
+          const nextFreehandDraft = createFreehandToolDraft(resolvedStart, canvasTransform.scale, { event: event.nativeEvent, world });
           setPathDraft(null);
           setPathSegmentDraft(null);
           setToolDraft(null);
           setBezierBendDraft(null);
           setPendingBezier(null);
-          setSnapLines([]);
+          setSnapLines(startSnapResult.lines);
           setNodeAnchorOverlay(null);
           setFreehandDraft(nextFreehandDraft);
           setDragTooltip(null);
@@ -366,16 +611,17 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
             kind: "tool-freehand",
             pointerId: event.pointerId,
             points: nextFreehandDraft.points,
-            minSampleDistanceWorld: nextFreehandDraft.minSampleDistanceWorld
+            hold: { startClient: clientPoint }
           };
           setDragState(nextFreehandDrag);
+          armPointHold({ pointerId: event.pointerId, world, target: pointTarget?.movable ? pointTarget.handle.world : null });
           logSnapDebug({
             phase: "tool-freehand-start",
             snapshotMatchesSource: true,
             dragKind: "tool-freehand",
             rawPoint: world,
             snappedPoint: resolvedStart,
-            lines: []
+            lines: startSnapResult.lines
           });
           return;
         }
@@ -383,8 +629,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         if (toolMode === "addPath") {
           const activeDraft = pathDraftRef.current;
           if (!activeDraft) {
-            // Check if click is near an endpoint of an existing open path
-            const endpointSnap = snapshot.editHandles.length > 0
+            const endpointSnap = objectSnapping(snapSettingsPatch, event) && snapshot.editHandles.length > 0
               ? resolvePathEndpointSnap({
                   pointerWorld: resolvedStart,
                   zoom: canvasTransform.scale,
@@ -515,62 +760,10 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
           return;
         }
 
-        if (toolMode === "addNode" || toolMode === "addMatrix") {
+        if (toolMode === "addNode" || toolMode === "addPoint" || toolMode === "addImage" || toolMode === "addMatrix") {
           event.preventDefault();
           event.stopPropagation();
-          setDragTooltip(null);
-          const bypassSnap = event.ctrlKey || event.metaKey;
-          const snapResult = toolSnapContext
-              ? snapToolPointer({
-                  context: toolSnapContext,
-                  pointer: world,
-                  kind: "node",
-                  modifiers: { ctrlOrMeta: bypassSnap }
-                })
-              : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[] };
-          const snapSettings = resolveSnapSettings(snapSettingsPatch);
-          const previewToleranceWorld = snapSettings.thresholdPx / Math.max(canvasTransform.scale, 1e-6);
-          const previewMatchesClick =
-            !bypassSnap &&
-            toolCursorWorld != null &&
-            distanceSquared(world, toolCursorWorld) <= previewToleranceWorld * previewToleranceWorld;
-          const nodeAt = previewMatchesClick ? toolCursorWorld : snapResult.snappedPoint ?? world;
-          setSnapLines(snapResult.lines);
-          logSnapDebug({
-            phase: "tool-add-node",
-            snapshotMatchesSource: true,
-            dragKind: null,
-            context: toolSnapContext,
-            rawPoint: world,
-            snappedPoint: nodeAt,
-            offset: snapResult.offset,
-            lines: snapResult.lines
-          });
-          if (toolMode !== "addMatrix") {
-            queueSelectionForAddedElement(nodeAt);
-          }
-          const ok = applyActionWithFeedback({
-            kind: "addElement",
-            template: toolMode === "addMatrix"
-              ? {
-                  kind: "matrix",
-                  rows: selectedAddMatrixRows,
-                  columns: selectedAddMatrixColumns,
-                  matrixKind: "nodes"
-                }
-              : { kind: "node", strokeColor: creationStrokeColor },
-            at: nodeAt
-          });
-          if (!ok.sourceChanged) {
-            pendingAddedSelectionRef.current = null;
-          }
-          if (ok.sourceChanged) {
-            suppressNextBackgroundClickRef.current = true;
-            dispatch({ type: "SET_TOOL_MODE", mode: "select" });
-            setToolDraft(null);
-            setToolCursorWorld(null);
-            setSnapLines([]);
-          }
+          if (placeTapObject(world, event, toolSnapContext, toolCursorWorld)) suppressNextBackgroundClickRef.current = true;
           return;
         }
 
@@ -609,7 +802,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         return;
       }
 
-      if (toolMode === "select" && event.button === 0 && event.target === event.currentTarget) {
+      if ((toolMode === "select" || toolMode === "lasso") && event.button === 0 && event.target === event.currentTarget) {
         if (event.pointerType === "touch") {
           const pending = pendingTouchViewportRef.current;
           if (!event.isPrimary || (pending && pending.pointerId !== event.pointerId)) {
@@ -623,7 +816,6 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
             event.preventDefault();
             return;
           }
-          // On touch: moving immediately pans the canvas; marquee only opens after a long press.
           const touchWorldPointerId = event.pointerId;
           const touchClientPoint = makeClientPoint(px(event.clientX), px(event.clientY));
           const timer = setTimeout(() => {
@@ -649,18 +841,25 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       }
     },
     [
+      discardUntypedText,
+      removeEmptiedText,
+      placeTapObject,
+      toolSnapContextNow,
+      pointTargetAt,
+      fingerHeld,
+      beginPointMove,
+      armPointHold,
       applyActionWithFeedback,
       canvasTransform,
-      dispatch,
       creationStrokeColor,
+      creationFillColor,
+      tapDraft,
+      setTapDraft,
       finalizePathDraft,
       logSnapDebug,
       queueSelectionForAddedElement,
       setDragState,
       setNodeAnchorOverlay,
-      selectedAddMatrixRows,
-      selectedAddMatrixColumns,
-      snapshot.scene,
       snapshot.source,
       snapshot.editHandles,
       source,
@@ -669,11 +868,11 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       nodeAnchorTargets,
       matrixCellAnchorHints,
       pendingBezier,
+      arcDraft,
+      setArcDraft,
       toolMode,
       toolCursorWorld,
-      snapGuideInput,
       snapSettingsPatch,
-      viewportWorldBounds,
       interactionSvgRef,
       dragRef,
       pathDraftRef,
@@ -704,7 +903,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       if (event.button !== 0 || event.target !== event.currentTarget) {
         return;
       }
-      if (toolMode !== "select") {
+      if (toolMode !== "select" && toolMode !== "lasso") {
         if (toolMode !== "magnify") {
           onInteractionPointerDown(event as unknown as ReactPointerEvent<SVGSVGElement>);
         }
@@ -727,6 +926,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         setDragTooltip(null);
         return;
       }
+      if (textToolQuiet) return;
       if (toolMode === "magnify") {
         const magnifier = magnifierState;
         if (magnifier?.pointerId !== event.pointerId) {
@@ -812,6 +1012,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         modifiers: { ctrlOrMeta: event.ctrlKey || event.metaKey }
       });
       const showNodeAnchors =
+        objectSnapping(snapSettingsPatch, event) &&
         !toolDraft &&
         !bezierBendDraft &&
         !pathSegmentDraft &&
@@ -826,7 +1027,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         : null;
       const hoverEndpointAnchor = hoverEndpointAnchorOverlay?.snappedAnchor ?? null;
       const hoverPathEndpoint =
-        toolMode === "addPath" && !pathDraft && !pathSegmentDraft
+        objectSnapping(snapSettingsPatch, event) && toolMode === "addPath" && !pathDraft && !pathSegmentDraft
           ? resolvePathEndpointSnap({
               pointerWorld: snapped.snappedPoint ?? world,
               zoom: canvasTransform.scale,
@@ -851,11 +1052,23 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         )
           ? pathDraft.startWorld
           : null;
-      const cursorWorld = closeCandidateWorld ?? hoverPathEndpoint?.world ?? hoverEndpointAnchor?.world ?? snapped.snappedPoint ?? world;
+      const hoverLabelHost = labelHostAt(event, world);
+      let cursorWorld = closeCandidateWorld ?? hoverPathEndpoint?.world ?? hoverEndpointAnchor?.world ?? hoverLabelHost?.world ?? snapped.snappedPoint ?? world;
+      let lines = snapped.lines;
+      if (hoverPathEndpoint) lines = withSnapTarget(lines, hoverPathEndpoint.world, "Endpoint");
+      else if (hoverEndpointAnchor) lines = withSnapTarget(lines, hoverEndpointAnchor.world, nodeAnchorTargetLabel(hoverEndpointAnchor));
+      else if (hoverLabelHost) lines = withSnapTarget(lines, hoverLabelHost.world, "On line");
+      if (toolMode === "addArc" && arcDraft) {
+        const resolved = resolveArcToolPoint(arcDraft, world, cursorWorld, arcToolRules(event, activeSnapRules(useSettingsStore.getState().settings.canvas).constrainGeometry, snapSettingsPatch, canvasTransform.scale));
+        cursorWorld = resolved.point;
+        lines = arcTargetLines(lines, resolved);
+        const sweep = arcDraft.start ? continueArcSweep(arcDraft.center, arcDraft.start, arcDraft.sweep ?? 0, world) : undefined;
+        if (sweep !== arcDraft.sweep) setArcDraft({ ...arcDraft, sweep });
+      }
       setToolCursorWorld(cursorWorld);
       updateInitialPlacementTooltip(event, cursorWorld);
       if (!toolDraft && !bezierBendDraft && !pathSegmentDraft) {
-        setSnapLines(snapped.lines);
+        setSnapLines(lines);
       }
       logSnapDebug({
         phase: "tool-hover-move",
@@ -865,10 +1078,13 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         rawPoint: world,
         snappedPoint: snapped.snappedPoint ?? world,
         offset: snapped.offset,
-        lines: snapped.lines
+        lines
       });
     },
     [
+      textToolQuiet,
+      labelHostAt,
+      setArcDraft,
       canvasTransform.scale,
       logSnapDebug,
       nodeAnchorTargets,
@@ -883,6 +1099,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       pathDraft,
       pathSegmentDraft,
       toolDraft,
+      arcDraft,
       toolMode,
       snapGuideInput,
       snapSettingsPatch,
@@ -925,6 +1142,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         setDragTooltip(null);
         return;
       }
+      if (textToolQuiet) return;
       if (toolMode === "magnify") {
         if (magnifierState?.pointerId !== event.pointerId) {
           setNodeAnchorOverlay(null);
@@ -996,6 +1214,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         modifiers: { ctrlOrMeta: event.ctrlKey || event.metaKey }
       });
       const showNodeAnchorsEnter =
+        objectSnapping(snapSettingsPatch, event) &&
         !toolDraft &&
         !bezierBendDraft &&
         !pathSegmentDraft &&
@@ -1010,7 +1229,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         : null;
       const hoverEndpointAnchor = hoverEndpointAnchorOverlay?.snappedAnchor ?? null;
       const hoverPathEndpointEnter =
-        toolMode === "addPath" && !pathDraft && !pathSegmentDraft
+        objectSnapping(snapSettingsPatch, event) && toolMode === "addPath" && !pathDraft && !pathSegmentDraft
           ? resolvePathEndpointSnap({
               pointerWorld: snapped.snappedPoint ?? world,
               zoom: canvasTransform.scale,
@@ -1035,11 +1254,23 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         )
           ? pathDraft.startWorld
           : null;
-      const cursorWorld = closeCandidateWorld ?? hoverPathEndpointEnter?.world ?? hoverEndpointAnchor?.world ?? snapped.snappedPoint ?? world;
+      const hoverLabelHost = labelHostAt(event, world);
+      let cursorWorld = closeCandidateWorld ?? hoverPathEndpointEnter?.world ?? hoverEndpointAnchor?.world ?? hoverLabelHost?.world ?? snapped.snappedPoint ?? world;
+      let lines = snapped.lines;
+      if (hoverPathEndpointEnter) lines = withSnapTarget(lines, hoverPathEndpointEnter.world, "Endpoint");
+      else if (hoverEndpointAnchor) lines = withSnapTarget(lines, hoverEndpointAnchor.world, nodeAnchorTargetLabel(hoverEndpointAnchor));
+      else if (hoverLabelHost) lines = withSnapTarget(lines, hoverLabelHost.world, "On line");
+      if (toolMode === "addArc" && arcDraft) {
+        const resolved = resolveArcToolPoint(arcDraft, world, cursorWorld, arcToolRules(event, activeSnapRules(useSettingsStore.getState().settings.canvas).constrainGeometry, snapSettingsPatch, canvasTransform.scale));
+        cursorWorld = resolved.point;
+        lines = arcTargetLines(lines, resolved);
+        const sweep = arcDraft.start ? continueArcSweep(arcDraft.center, arcDraft.start, arcDraft.sweep ?? 0, world) : undefined;
+        if (sweep !== arcDraft.sweep) setArcDraft({ ...arcDraft, sweep });
+      }
       setToolCursorWorld(cursorWorld);
       updateInitialPlacementTooltip(event, cursorWorld);
       if (!toolDraft && !bezierBendDraft && !pathSegmentDraft) {
-        setSnapLines(snapped.lines);
+        setSnapLines(lines);
       }
       logSnapDebug({
         phase: "tool-hover-enter",
@@ -1049,10 +1280,13 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         rawPoint: world,
         snappedPoint: snapped.snappedPoint ?? world,
         offset: snapped.offset,
-        lines: snapped.lines
+        lines
       });
     },
     [
+      textToolQuiet,
+      labelHostAt,
+      setArcDraft,
       canvasTransform.scale,
       logSnapDebug,
       nodeAnchorTargets,
@@ -1067,6 +1301,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       pathDraft,
       pathSegmentDraft,
       toolDraft,
+      arcDraft,
       toolMode,
       snapGuideInput,
       snapSettingsPatch,
@@ -1161,7 +1396,6 @@ function mergePathEndpointIntoOverlay(
 ): { visibleAnchors: NodeAnchorTarget[]; snappedAnchor: NodeAnchorTarget | null } | null {
   if (!pathEndpoint && !nodeOverlay) return null;
 
-  // Create a synthetic NodeAnchorTarget for the path endpoint
   const pathEndpointAnchor: NodeAnchorTarget | null = pathEndpoint
     ? {
         nodeName: `__path:${pathEndpoint.elementId}`,
@@ -1176,7 +1410,6 @@ function mergePathEndpointIntoOverlay(
     ...(pathEndpointAnchor ? [pathEndpointAnchor] : [])
   ];
 
-  // The snapped anchor: prefer path endpoint (it's the append target) over node anchors
   const snappedAnchor = pathEndpointAnchor ?? nodeOverlay?.snappedAnchor ?? null;
 
   return { visibleAnchors, snappedAnchor };

@@ -112,7 +112,8 @@ export const APP_MENU_DEFINITION = [
       {
         kind: "command",
         commandId: APP_MENU_COMMAND_IDS.SHOW_COMPILED_PICTURE,
-        label: "Show Compiled Picture..."
+        label: "Show Compiled Picture...",
+        platforms: ["desktop"]
       },
       { kind: "separator" },
       {
@@ -466,8 +467,7 @@ export const APP_MENU_DEFINITION = [
       {
         kind: "command",
         commandId: APP_MENU_COMMAND_IDS.FIT_TO_CONTENT,
-        label: "Fit to Content",
-        accelerator: "CmdOrCtrl+0"
+        label: "Fit to Content"
       },
       {
         kind: "command",
@@ -495,7 +495,7 @@ export const APP_MENU_DEFINITION = [
       {
         kind: "command",
         commandId: APP_MENU_COMMAND_IDS.TOGGLE_GUIDES,
-        label: "Guide Lines"
+        label: "Ruler Guides"
       },
       {
         kind: "command",
@@ -504,8 +504,8 @@ export const APP_MENU_DEFINITION = [
       },
       {
         kind: "command",
-        commandId: APP_MENU_COMMAND_IDS.TOGGLE_INFINITE_CANVAS,
-        label: "Infinite Canvas"
+        commandId: APP_MENU_COMMAND_IDS.TOGGLE_OUTPUT_BOUNDS,
+        label: "Output Bounds"
       },
       {
         kind: "submenu",
@@ -513,23 +513,24 @@ export const APP_MENU_DEFINITION = [
         items: [
           {
             kind: "command",
-            commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GRID,
-            label: "Snap to Grid"
+            commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAPPING,
+            label: "Enable Snapping"
+          },
+          { kind: "separator" },
+          {
+            kind: "command",
+            commandId: APP_MENU_COMMAND_IDS.TOGGLE_LATTICE_LOCK,
+            label: "Lock to Lattice"
           },
           {
             kind: "command",
-            commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GUIDES,
-            label: "Snap to Guides"
+            commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECTS,
+            label: "Snap to Objects"
           },
           {
             kind: "command",
-            commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_POINTS,
-            label: "Snap to Object Points"
-          },
-          {
-            kind: "command",
-            commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_GAPS,
-            label: "Snap to Object Gaps"
+            commandId: APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT,
+            label: "Snap to Alignment Guides"
           },
           {
             kind: "command",
@@ -548,12 +549,12 @@ export const APP_MENU_DEFINITION = [
       {
         kind: "command",
         commandId: APP_MENU_COMMAND_IDS.TOGGLE_INSPECTOR_PANEL,
-        label: "Inspector Panel"
+        label: "Properties Panel"
       },
       {
         kind: "command",
         commandId: APP_MENU_COMMAND_IDS.TOGGLE_OBJECTS_PANEL,
-        label: "Objects Panel"
+        label: "Layers Panel"
       },
       {
         kind: "command",
@@ -595,7 +596,7 @@ export const APP_MENU_DEFINITION = [
         kind: "command",
         commandId: APP_MENU_COMMAND_IDS.TOGGLE_DEV_PANEL,
         label: "Developer Panel",
-        accelerator: "CmdOrCtrl+Shift+D"
+        accelerator: "CmdOrCtrl+Alt+Shift+D"
       }
     ]
   },

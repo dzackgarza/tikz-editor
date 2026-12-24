@@ -24,7 +24,6 @@ import { CustomDropdown, type CustomDropdownItem } from "./CustomDropdown";
 import { SidePanel } from "./SidePanel";
 import css from "./StylesPanel.module.css";
 
-// ── Key name autocomplete suggestions ────────────────────────────────────────
 
 const COMMON_OPTION_KEYS = [
   "draw", "fill", "text", "line width", "opacity", "fill opacity", "text opacity",
@@ -54,7 +53,6 @@ const ALL_KEY_SUGGESTIONS: CustomDropdownItem<string>[] = (() => {
   return result;
 })();
 
-// ── Main component ───────────────────────────────────────────────────────────
 
 export function StylesPanel() {
   const selectedIds = useEditorStore((s) => s.selectedElementIds);
@@ -175,7 +173,7 @@ export function StylesPanel() {
               kind: "transform",
               current: property.write.transformContext,
               key: property.write.transformContext.key,
-              value: Number(nextValue)
+              value: property.ptPerUnit === undefined ? Number(nextValue) : Number(nextValue) * property.ptPerUnit
             }));
             return;
           }
@@ -280,7 +278,6 @@ export function StylesPanel() {
     (declaration: StylesCascadeDeclaration, rawValue: string) => {
       const key = toPropertyKey(declaration);
       if (key.length === 0 || rawValue.length === 0 || !declaration.writeTargets.some((target) => target.writable)) return;
-      // Skip if value hasn't changed
       const currentValue = toPropertyRawValue(declaration);
       if (rawValue === currentValue) return;
       applySimpleMutation(declaration.writeTargets, key, rawValue);
@@ -291,7 +288,6 @@ export function StylesPanel() {
   const handleAddProperty = useCallback(
     (section: StylesCascadeSection, keyName: string) => {
       if (keyName.length === 0 || !section.writeTargets.some((target) => target.writable)) return;
-      // Check if this matches a known addable property template
       const templateId = keyName.startsWith("template:") ? keyName.slice("template:".length) : null;
       const template = templateId
         ? section.addPropertyTemplates[templateId] ?? null
@@ -302,7 +298,6 @@ export function StylesPanel() {
             }
           ) ?? null;
       if (template) {
-        // Add the property with a sensible default value via raw key=value
         const writeKey = ("write" in template && template.write) ? template.write.key : keyName;
         let defaultValue: string;
         switch (template.kind) {
@@ -347,7 +342,6 @@ export function StylesPanel() {
         }
         dispatchActions(planStylesSetPropertyActions(section.writeTargets, { key: writeKey, value: defaultValue }));
       } else {
-        // Unknown key: add as flag (value "true" serializes as just the key name)
         dispatchActions(planStylesSetPropertyActions(section.writeTargets, { key: keyName, value: "true" }));
       }
       setAddingInSection(null);
@@ -463,7 +457,6 @@ export function StylesPanel() {
   );
 }
 
-// ── Declaration row ──────────────────────────────────────────────────────────
 
 function DeclarationRow({
   declaration,
@@ -541,7 +534,6 @@ function DeclarationRow({
   );
 }
 
-// ── Value editor ─────────────────────────────────────────────────────────────
 
 function renderValueEditor(
   declaration: StylesCascadeDeclaration,
@@ -552,7 +544,6 @@ function renderValueEditor(
   onRawValueCommit: (declaration: StylesCascadeDeclaration, rawValue: string) => void
 ): JSX.Element {
   if (!property) {
-    // Unsupported/unknown property: raw text editor
     return (
       <RawValueInput
         value={toPropertyRawValue(declaration)}
@@ -569,7 +560,7 @@ function renderValueEditor(
           ariaLabel={property.label}
           value={property.value}
           syntaxValue={property.syntaxValue}
-          options={property.options}
+          allowNone={property.options.includes("none")}
           namedColorSwatches={namedColorSwatches}
           disabled={!writable}
           onChange={(value) => { onPropertyChange(declaration, property, value); }}
@@ -587,7 +578,6 @@ function renderValueEditor(
             if (!Number.isNaN(num)) {
               onPropertyChange(declaration, property, num);
             } else {
-              // Raw text commit for non-numeric values like "thick"
               onRawValueCommit(declaration, val);
             }
           }}
@@ -648,7 +638,6 @@ function renderValueEditor(
   }
 }
 
-// ── Raw value text input ─────────────────────────────────────────────────────
 
 function RawValueInput({
   value,
@@ -711,7 +700,6 @@ function RawValueInput({
   );
 }
 
-// ── Add property row ─────────────────────────────────────────────────────────
 
 function AddPropertyRow({
   section,
@@ -726,7 +714,6 @@ function AddPropertyRow({
     ...section.addableProperties.map((p) => ({ value: `template:${p.propertyId}`, label: p.label })),
     ...ALL_KEY_SUGGESTIONS
   ];
-  // Deduplicate by label
   const seen = new Set<string>();
   const deduped = addableOptions.filter((opt) => {
     if ("kind" in opt) return true;
@@ -740,7 +727,6 @@ function AddPropertyRow({
     <div
       className={css.addRow}
       onBlur={(e) => {
-        // Cancel if focus leaves the add row entirely
         if (!e.currentTarget.contains(e.relatedTarget)) {
           onCancel();
         }
@@ -771,7 +757,6 @@ function AddPropertyRow({
   );
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
 
 function toPropertyKey(declaration: StylesCascadeDeclaration): string {
   if (
@@ -831,7 +816,6 @@ function toPropertyRawValue(declaration: StylesCascadeDeclaration): string {
         break;
     }
   }
-  // Fall back to cssValue or raw source text
   if (declaration.cssValue.length > 0) return declaration.cssValue;
   const raw = declaration.sourceText.trim();
   const eqIndex = raw.indexOf("=");

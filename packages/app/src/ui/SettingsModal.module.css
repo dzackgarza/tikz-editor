@@ -104,7 +104,7 @@
   cursor: pointer;
 }
 
-.settingDesc {
+.settingValue {
   font-size: calc(var(--app-ui-scale, 1) * 11px);
   color: var(--text-faint);
   cursor: default;
@@ -244,4 +244,69 @@
   background: var(--btn-hover-bg);
   border-color: var(--border);
   color: var(--text);
+}
+
+.settingRow button, .settingRow input, .settingRow select { min-height: 44px; font-size: 14px; }
+
+.dialog button, .dialog input, .dialog select { min-height: 44px; font-size: 14px; }
+.settingRow { flex-wrap: wrap; gap: 8px; }
+.settingRow > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.select, .numberInput { max-width: 100%; }
+.palettePreview { min-width: 44px; border: 1px solid var(--border); border-radius: 6px; }
+.bodyLayout { flex-direction: column; }
+.sidebar { width: auto; flex-direction: row; overflow-x: auto; border-right: 0; }
+.navItem { width: auto; flex: 0 0 auto; }
+@media (min-width: 768px) {
+  .bodyLayout { flex-direction: row; }
+  .sidebar { width: 156px; flex-direction: column; border-right: 1px solid var(--border-lighter); }
+  .navItem { width: 100%; }
+}
+
+.shortcutSearch {
+  display: flex;
+  gap: 8px;
+}
+.shortcutSearch button {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+.shortcutList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border-lighter);
+}
+.shortcutRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border-lighter);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+.shortcutRow[aria-pressed="true"] {
+  background: var(--btn-hover-bg);
+}
+.shortcutKeys {
+  display: flex;
+  gap: 6px;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+}
+.navItem {
+  min-height: 44px;
+}
+.content input[type="search"] {
+  min-height: 44px;
+  width: 100%;
+  box-sizing: border-box;
 }

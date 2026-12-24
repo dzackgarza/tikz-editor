@@ -41,15 +41,14 @@ describe("canvas context menu definition", () => {
     const items = CANVAS_CONTEXT_MENU_DEFINITION["canvas-empty"];
     const commandIds = collectCommandIds(items);
 
-    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.UNDO);
-    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.REDO);
+    expect(commandIds).not.toContain(APP_MENU_COMMAND_IDS.UNDO);
+    expect(commandIds).not.toContain(APP_MENU_COMMAND_IDS.REDO);
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.PASTE);
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.FIT_TO_CONTENT);
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_GRID);
-    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GRID);
-    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_GUIDES);
-    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_POINTS);
-    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECT_GAPS);
+    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_LATTICE_LOCK);
+    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_OBJECTS);
+    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT);
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_RULERS);
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_GUIDES);
   });

@@ -118,6 +118,7 @@ export class SvgDomPatcher {
     let element = existing;
     if (!element || existingFingerprint !== part.fingerprint) {
       const replacement = this.parsePartElement(part);
+      paintLinesAtLeastOnePixelWide(replacement);
       if (element?.parentNode === this.contentLayer) {
         this.contentLayer.replaceChild(replacement, element);
       } else {
@@ -156,7 +157,6 @@ export class SvgDomPatcher {
       }
     }
 
-    // Fallback parser for browser engines that are stricter in `image/svg+xml` mode.
     const container = document.createElementNS(SVG_NS, "g");
     container.innerHTML = part.markup;
     const fallbackElement = container.firstElementChild;
@@ -166,6 +166,15 @@ export class SvgDomPatcher {
     }
 
     throw new Error(`Invalid SVG markup for part ${part.partId}`);
+  }
+}
+
+function paintLinesAtLeastOnePixelWide(part: SVGElement): void {
+  for (const element of [part, ...Array.from(part.querySelectorAll<SVGElement>("[stroke-width]"))]) {
+    const authored = element.getAttribute("stroke-width");
+    if (authored !== null) {
+      element.style.setProperty("stroke-width", `max(${authored}px, var(--canvas-pixel))`);
+    }
   }
 }
 

@@ -1493,8 +1493,8 @@ test("canvas context menu exposes snapping submenu check states", async ({ page 
   await page.getByRole("menuitem", { name: "Snapping" }).hover();
   await expect(page.getByTestId("canvas-context-cmd-view.toggle-snap-grid")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("canvas-context-cmd-view.toggle-snap-guides")).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("canvas-context-cmd-view.toggle-snap-object-points")).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("canvas-context-cmd-view.toggle-snap-object-gaps")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("canvas-context-cmd-view.toggle-snap-objects")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("canvas-context-cmd-view.toggle-snap-alignment")).toHaveAttribute("aria-checked", "true");
 
   await page.getByTestId("canvas-context-cmd-view.toggle-snap-grid").click();
   await page.getByTestId("canvas-viewport").click({ button: "right" });
@@ -1755,16 +1755,16 @@ test("view menu check-state toggles for grid, snapping modes, rulers and guides"
   await page.getByRole("menuitem", { name: "Snapping" }).hover();
   await expect(page.getByTestId("menu-cmd-view.toggle-snap-grid")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("menu-cmd-view.toggle-snap-guides")).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("menu-cmd-view.toggle-snap-object-points")).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("menu-cmd-view.toggle-snap-object-gaps")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("menu-cmd-view.toggle-snap-objects")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("menu-cmd-view.toggle-snap-alignment")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("menu-cmd-view.toggle-rulers")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("menu-cmd-view.toggle-guides")).toHaveAttribute("aria-checked", "true");
 
   await openMenuCommand(page, "view", "view.toggle-grid");
   await openMenuCommand(page, "view", "view.toggle-snap-grid");
   await openMenuCommand(page, "view", "view.toggle-snap-guides");
-  await openMenuCommand(page, "view", "view.toggle-snap-object-points");
-  await openMenuCommand(page, "view", "view.toggle-snap-object-gaps");
+  await openMenuCommand(page, "view", "view.toggle-snap-objects");
+  await openMenuCommand(page, "view", "view.toggle-snap-alignment");
   await openMenuCommand(page, "view", "view.toggle-rulers");
   await openMenuCommand(page, "view", "view.toggle-guides");
 
@@ -1773,8 +1773,8 @@ test("view menu check-state toggles for grid, snapping modes, rulers and guides"
   await page.getByRole("menuitem", { name: "Snapping" }).hover();
   await expect(page.getByTestId("menu-cmd-view.toggle-snap-grid")).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("menu-cmd-view.toggle-snap-guides")).toHaveAttribute("aria-checked", "false");
-  await expect(page.getByTestId("menu-cmd-view.toggle-snap-object-points")).toHaveAttribute("aria-checked", "false");
-  await expect(page.getByTestId("menu-cmd-view.toggle-snap-object-gaps")).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByTestId("menu-cmd-view.toggle-snap-objects")).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByTestId("menu-cmd-view.toggle-snap-alignment")).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("menu-cmd-view.toggle-rulers")).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("menu-cmd-view.toggle-guides")).toHaveAttribute("aria-checked", "false");
 });

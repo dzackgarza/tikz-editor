@@ -205,6 +205,36 @@ export function applyResizeElementAction(
     : pointerDelta;
   const requestedWidth = 2 * Math.abs(localPointerDelta.x);
   const requestedHeight = 2 * Math.abs(localPointerDelta.y);
+  const imageElement = semantic.scene.elements.find(
+    (element) => element.sourceRef.sourceId === elementId && element.kind === "Text" && element.textRenderInfo?.mode === "image"
+  );
+  if (imageElement?.kind === "Text" && imageElement.textRenderInfo?.mode === "image" && imageElement.textSourceSpan) {
+    const text = source.slice(imageElement.textSourceSpan.from, imageElement.textSourceSpan.to);
+    const match = /^(\\includegraphics\[)([^\]]+)(\]\{[^{}]+\})$/u.exec(text);
+    if (!match) return { kind: "unsupported", reason: "Could not resolve image size options." };
+    const image = imageElement.textRenderInfo;
+    const insetX = Math.max(0, (imageElement.nodeVisualWidth ?? image.widthPt) - image.widthPt);
+    const insetY = Math.max(0, (imageElement.nodeVisualHeight ?? image.heightPt) - image.heightPt);
+    const width = Math.max(1, requestedWidth - insetX);
+    const height = Math.max(1, requestedHeight - insetY);
+    let options = match[2];
+    if (affectsWidth) {
+      options = options.replace(/(^|,)\s*width\s*=\s*[^,]+/u, `$1width=${formatNumber(width * CM_PER_PT)}cm`);
+    }
+    if (affectsHeight && !action.preserveAspect) {
+      const value = `height=${formatNumber(height * CM_PER_PT)}cm`;
+      options = /(^|,)\s*height\s*=/u.test(options)
+        ? options.replace(/(^|,)\s*height\s*=\s*[^,]+/u, `$1${value}`)
+        : `${options},${value}`;
+    }
+    if (affectsWidth && affectsHeight && action.preserveAspect && /(^|,)\s*height\s*=/u.test(options)) {
+      const proportionalHeight = image.heightPt * width / image.widthPt;
+      options = options.replace(/(^|,)\s*height\s*=\s*[^,]+/u, `$1height=${formatNumber(proportionalHeight * CM_PER_PT)}cm`);
+    }
+    const rewritten = applySpanTextReplacement(source, imageElement.textSourceSpan, `${match[1]}${options}${match[3]}`);
+    if (!rewritten) return { kind: "unsupported", reason: "Resize would not change image size." };
+    return { kind: "success", newSource: rewritten.source, patches: [rewritten.patch], changedSourceIds: [elementId] };
+  }
   const intrinsicWorldWidth = floorBounds.maxX - floorBounds.minX;
   const intrinsicWorldHeight = floorBounds.maxY - floorBounds.minY;
   const intrinsicLocal = nodeLinearTransform

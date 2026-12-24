@@ -8,34 +8,31 @@ import {
 import type { AppMenuCommandId, AppMenuItem } from "../app-menu";
 import type { CommandOrigin, CommandBindings } from "./editor-command-runtime";
 import { clampContextMenuAnchor, type ContextMenuAnchor } from "./canvas-panel/context-menu-target";
+import { menuShortcutLabel } from "../settings/keybindings";
+import { useSettingsStore } from "../settings/useSettingsStore";
+import { markClosingPress } from "./closing-press";
 import css from "./CanvasContextMenu.module.css";
-
-const IS_MAC_PLATFORM =
-  typeof navigator !== "undefined" &&
-  /(mac|iphone|ipad)/i.test(navigator.platform);
 
 type ContextMenuInheritedStyle = CSSProperties & {
   "--app-ui-font-size"?: string;
   "--app-ui-scale"?: string;
+  "--context-menu-max-height"?: string;
 };
 
-function formatAccelerator(accelerator: string | undefined): string {
-  if (!accelerator) {
-    return "";
+export function applicableContextItems(items: readonly AppMenuItem[], bindings: CommandBindings): AppMenuItem[] {
+  const result: AppMenuItem[] = [];
+  for (const item of items) {
+    if (item.kind === "command" && bindings[item.commandId].enabled) result.push(item);
+    else if (item.kind === "submenu") {
+      const children = applicableContextItems(item.items, bindings);
+      if (children.length > 0) result.push({ ...item, items: children });
+    } else if (item.kind === "separator" && result.length > 0 && result[result.length - 1].kind !== "separator") result.push(item);
   }
-
-  return accelerator
-    .split("+")
-    .map((part) => {
-      if (part === "CmdOrCtrl") {
-        return IS_MAC_PLATFORM ? "Cmd" : "Ctrl";
-      }
-      return part;
-    })
-    .join(IS_MAC_PLATFORM ? " " : "+");
+  if (result[result.length - 1]?.kind === "separator") result.pop();
+  return result;
 }
 
-function ContextMenuPopup({
+export function ContextMenuPopup({
   items,
   path,
   bindings,
@@ -48,13 +45,16 @@ function ContextMenuPopup({
   origin: CommandOrigin;
   onCommandRun: (commandId: AppMenuCommandId, origin: CommandOrigin) => void;
 }) {
-  const hasCheckItems = items.some(
+  const keybindings = useSettingsStore((state) => state.settings.keybindings);
+  const [expandedSubmenu, setExpandedSubmenu] = useState<string | null>(null);
+  const visibleItems = applicableContextItems(items, bindings);
+  const hasCheckItems = visibleItems.some(
     (item) => item.kind === "command" && bindings[item.commandId].checked != null
   );
 
   return (
     <div className={css.menu} role="menu">
-      {items.map((item, index) => {
+      {visibleItems.map((item, index) => {
         const itemKey = `${path}-${index}`;
         if (item.kind === "separator") {
           return <div key={`${itemKey}-separator`} className={css.separator} role="separator" />;
@@ -63,19 +63,22 @@ function ContextMenuPopup({
         if (item.kind === "submenu") {
           return (
             <div key={`${itemKey}-submenu`} className={css.submenu}>
-              <div
+              <button
+                type="button"
                 className={[css.item, css.submenuTrigger, hasCheckItems ? "" : css.itemNoCheck]
                   .filter(Boolean)
                   .join(" ")}
                 role="menuitem"
                 aria-haspopup="menu"
+                aria-expanded={expandedSubmenu === itemKey}
+                onClick={() => { setExpandedSubmenu(expandedSubmenu === itemKey ? null : itemKey); }}
               >
                 {hasCheckItems ? <span className={css.check} /> : null}
                 <span className={css.label}>{item.label}</span>
                 <span className={css.submenuArrow}>›</span>
-              </div>
+              </button>
 
-              <div className={css.submenuPopup}>
+              <div className={`${css.submenuPopup} ${expandedSubmenu === itemKey ? css.submenuExpanded : ""}`}>
                 <ContextMenuPopup
                   items={item.items}
                   path={`${itemKey}-submenu`}
@@ -99,7 +102,6 @@ function ContextMenuPopup({
             type="button"
             role={role}
             aria-checked={binding.checked}
-            disabled={!binding.enabled}
             className={[css.item, hasCheckItems ? "" : css.itemNoCheck].filter(Boolean).join(" ")}
             data-testid={`canvas-context-cmd-${item.commandId}`}
             onClick={() => {
@@ -111,7 +113,7 @@ function ContextMenuPopup({
           >
             {hasCheckItems ? <span className={css.check}>{binding.checked ? "✓" : ""}</span> : null}
             <span className={css.label}>{item.label}</span>
-            <span className={css.shortcut}>{formatAccelerator(item.accelerator)}</span>
+            <span className={css.shortcut}>{menuShortcutLabel(item.commandId, keybindings)}</span>
           </button>
         );
       })}
@@ -144,15 +146,6 @@ export function CanvasContextMenu({
   const [position, setPosition] = useState<ContextMenuAnchor>(anchor);
   const [inheritedStyle, setInheritedStyle] = useState<ContextMenuInheritedStyle>({});
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    setPosition((current) =>
-      current.x === anchor.x && current.y === anchor.y ? current : anchor
-    );
-  }, [anchor, open, target]);
-
   useLayoutEffect(() => {
     if (!open) {
       return;
@@ -164,23 +157,24 @@ export function CanvasContextMenu({
       return;
     }
 
-    const nextPosition = clampContextMenuAnchor(
-      anchor,
-      {
-        width: menuRoot.offsetWidth,
-        height: menuRoot.offsetHeight
-      },
-      {
-        width: container.clientWidth,
-        height: container.clientHeight
-      }
-    );
-
-    setPosition((current) =>
-      current.x === nextPosition.x && current.y === nextPosition.y
-        ? current
-        : nextPosition
-    );
+    const placeMenu = () => {
+      const containerRect = container.getBoundingClientRect();
+      const nextPosition = clampContextMenuAnchor(
+        anchor,
+        { width: menuRoot.offsetWidth, height: menuRoot.offsetHeight },
+        {
+          width: Math.min(container.clientWidth, window.innerWidth - containerRect.left),
+          height: Math.min(container.clientHeight, window.innerHeight - containerRect.top)
+        }
+      );
+      setPosition((current) =>
+        current.x === nextPosition.x && current.y === nextPosition.y ? current : nextPosition
+      );
+    };
+    placeMenu();
+    const observer = new ResizeObserver(placeMenu);
+    observer.observe(menuRoot);
+    window.addEventListener("resize", placeMenu);
 
     const computedStyle = getComputedStyle(container);
     const nextInheritedStyle: ContextMenuInheritedStyle = {
@@ -193,7 +187,11 @@ export function CanvasContextMenu({
         ? current
         : nextInheritedStyle
     );
-  }, [anchor, containerRef, open, target]);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", placeMenu);
+    };
+  }, [anchor, containerRef, inheritedStyle, open, target]);
 
   useEffect(() => {
     if (!open) {
@@ -206,12 +204,13 @@ export function CanvasContextMenu({
         return;
       }
       if (!menuRootRef.current?.contains(targetNode)) {
+        markClosingPress(event);
         onClose();
       }
     }
 
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => { window.removeEventListener("pointerdown", onPointerDown); };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => { window.removeEventListener("pointerdown", onPointerDown, true); };
   }, [onClose, open]);
 
   useEffect(() => {
@@ -242,15 +241,20 @@ export function CanvasContextMenu({
         y: containerRect.top + position.y
       }
     : position;
+  const menuHeight = containerRect
+    ? Math.max(0, Math.min(containerRef.current!.clientHeight, window.innerHeight - containerRect.top) - 8)
+    : window.innerHeight - 8;
+  const menuStyle: ContextMenuInheritedStyle = {
+    ...inheritedStyle,
+    "--context-menu-max-height": `${menuHeight}px`,
+    left: `${viewportPosition.x}px`,
+    top: `${viewportPosition.y}px`
+  };
   const menu = (
     <div
       ref={menuRootRef}
       className={css.root}
-      style={{
-        ...inheritedStyle,
-        left: `${viewportPosition.x}px`,
-        top: `${viewportPosition.y}px`
-      }}
+      style={menuStyle}
       role="menu"
       data-testid="canvas-context-menu"
     >

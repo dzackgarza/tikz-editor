@@ -1,19 +1,19 @@
+import type { AxisLatticeScale } from "tikz-editor/edit/lattice-units";
 import { Modal } from "./Modal";
 import css from "./RepeatModal.module.css";
 
 type RepeatModalProps = {
   columns: number;
   rows: number;
-  horizontalStepCm: number;
-  verticalStepCm: number;
-  horizontalGapCm: number;
-  verticalGapCm: number;
-  selectionWidthCm: number;
-  selectionHeightCm: number;
+  horizontalStepPt: number;
+  verticalStepPt: number;
+  selectionWidthPt: number;
+  selectionHeightPt: number;
+  scale: AxisLatticeScale;
   onColumnsChange: (value: number) => void;
   onRowsChange: (value: number) => void;
-  onHorizontalStepChange: (value: number) => void;
-  onVerticalStepChange: (value: number) => void;
+  onHorizontalStepChange: (valuePt: number) => void;
+  onVerticalStepChange: (valuePt: number) => void;
   onClose: () => void;
   onConfirm: () => void;
 };
@@ -21,12 +21,11 @@ type RepeatModalProps = {
 export function RepeatModal({
   columns,
   rows,
-  horizontalStepCm,
-  verticalStepCm,
-  horizontalGapCm,
-  verticalGapCm,
-  selectionWidthCm,
-  selectionHeightCm,
+  horizontalStepPt,
+  verticalStepPt,
+  selectionWidthPt,
+  selectionHeightPt,
+  scale,
   onColumnsChange,
   onRowsChange,
   onHorizontalStepChange,
@@ -35,6 +34,8 @@ export function RepeatModal({
   onConfirm
 }: RepeatModalProps) {
   const confirmDisabled = columns <= 1 && rows <= 1;
+  const horizontal = axisReading(scale.x);
+  const vertical = axisReading(scale.y);
 
   return (
     <Modal
@@ -81,23 +82,23 @@ export function RepeatModal({
             />
           </label>
           <label className={css.field}>
-            <span>H Step (cm)</span>
+            <span>{horizontal.label("H step")}</span>
             <input
               data-testid="repeat-horizontal-step-input"
               type="number"
               step={0.1}
-              value={formatUiNumber(horizontalStepCm)}
-              onChange={(event) => { onHorizontalStepChange(Number(event.target.value)); }}
+              value={formatUiNumber(horizontal.fromPt(horizontalStepPt))}
+              onChange={(event) => { onHorizontalStepChange(horizontal.toPt(Number(event.target.value))); }}
             />
           </label>
           <label className={css.field}>
-            <span>V Step (cm)</span>
+            <span>{vertical.label("V step")}</span>
             <input
               data-testid="repeat-vertical-step-input"
               type="number"
               step={0.1}
-              value={formatUiNumber(verticalStepCm)}
-              onChange={(event) => { onVerticalStepChange(Number(event.target.value)); }}
+              value={formatUiNumber(vertical.fromPt(verticalStepPt))}
+              onChange={(event) => { onVerticalStepChange(vertical.toPt(Number(event.target.value))); }}
             />
           </label>
         </div>
@@ -105,14 +106,14 @@ export function RepeatModal({
         <div className={css.metrics}>
           <div className={css.metricRow}>
             <span className={css.metricLabel}>Selection</span>
-            <strong>{formatMetric(selectionWidthCm)} × {formatMetric(selectionHeightCm)}</strong>
+            <strong>{horizontal.format(selectionWidthPt)} × {vertical.format(selectionHeightPt)}</strong>
           </div>
           <div className={css.metricRow}>
             <span className={css.metricLabel}>Gap</span>
             <strong>
-              <span data-testid="repeat-horizontal-gap">{formatMetric(horizontalGapCm)}</span>
+              <span data-testid="repeat-horizontal-gap">{horizontal.format(horizontalStepPt - selectionWidthPt)}</span>
               {" × "}
-              <span data-testid="repeat-vertical-gap">{formatMetric(verticalGapCm)}</span>
+              <span data-testid="repeat-vertical-gap">{vertical.format(verticalStepPt - selectionHeightPt)}</span>
             </strong>
           </div>
         </div>
@@ -132,8 +133,14 @@ export function RepeatModal({
   );
 }
 
-function formatMetric(value: number): string {
-  return `${formatUiNumber(value)} cm`;
+function axisReading(ptPerUnit: number | null) {
+  const fromPt = (valuePt: number) => ptPerUnit === null ? valuePt : valuePt / ptPerUnit;
+  return {
+    label: (name: string) => ptPerUnit === null ? `${name} (pt)` : name,
+    fromPt,
+    toPt: (value: number) => !Number.isFinite(value) ? 0 : ptPerUnit === null ? value : value * ptPerUnit,
+    format: (valuePt: number) => ptPerUnit === null ? `${formatUiNumber(valuePt)} pt` : formatUiNumber(fromPt(valuePt))
+  };
 }
 
 function formatUiNumber(value: number): string {

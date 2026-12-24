@@ -1,4 +1,3 @@
-/* ── Toolbar ───────────────────────────────────────────────────────────────── */
 
 .toolbar {
   display: flex;
@@ -47,7 +46,6 @@
   gap: 2px;
 }
 
-/* ── Standard Button ──────────────────────────────────────────────────────── */
 
 .btn {
   display: inline-flex;
@@ -83,7 +81,6 @@
   opacity: 0.5;
 }
 
-/* Native-style active state: subtle gray highlight */
 .btnActive {
   background: color-mix(in srgb, var(--text) 12%, transparent);
 }
@@ -96,39 +93,6 @@
   border-color: color-mix(in srgb, var(--color-warning) 45%, transparent);
 }
 
-/* ── Split Button (for Bucket) ────────────────────────────────────────────── */
-
-.splitButton {
-  display: inline-flex;
-  align-items: stretch;
-  border-radius: 6px;
-}
-
-.splitButtonMain {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  padding: 4px 2px 4px 6px;
-  min-width: 28px;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.splitButtonCaret {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  padding: 4px 3px 4px 1px;
-  min-width: 10px;
-}
-
-/* Bucket color indicator bar */
-.bucketColorIndicator {
-  width: 16px;
-  height: 3px;
-  border-radius: 1px;
-  flex-shrink: 0;
-}
-
-/* ── Legacy classes (keep for compatibility) ─────────────────────────────── */
 
 .icon {
   width: 18px;
@@ -143,6 +107,46 @@
 .spacer {
   flex: 1;
 }
+
+.dockGuide { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
+.dockZone {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  opacity: .55;
+}
+.dockZoneActive { opacity: 1; border-style: solid; background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.dockZoneLeft, .dockZoneRight { top: 92px; bottom: 44px; width: 64px; }
+.dockZoneLeft { left: 8px; }
+.dockZoneRight { right: 8px; }
+.dockZoneTop, .dockZoneBottom { left: 84px; right: 84px; height: 54px; }
+.dockZoneTop { top: 60px; }
+.dockZoneBottom { bottom: 32px; }
+:global(#root > div > [data-toolbar-preview]) {
+  z-index: 19;
+  pointer-events: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg-pane));
+  opacity: .68;
+}
+.colorSwatch { width: 22px; height: 22px; display: block; border: 1px solid var(--border); border-radius: 5px; }
+.exactColorForm button, .exactColorForm input, .presetActions button, .menuActions button { min-height: 44px; }
+.exactColorForm { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: end; }
+.exactColorForm label { display: flex; flex: 1 1 150px; flex-direction: column; gap: 4px; }
+.exactColorForm input { min-width: 0; width: 100%; box-sizing: border-box; }
+.presetActions, .menuActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.menuField { display: grid; grid-template-columns: auto 1fr 72px; gap: 8px; align-items: center; min-height: 44px; }
+.menuField input[type="number"] { min-height: 44px; box-sizing: border-box; width: 100%; }
+.menuCheck { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.menuCheck input { width: 20px; height: 20px; }
+.numericEntry { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.numberField { display: grid; grid-template-columns: 1fr 96px; gap: 8px; align-items: center; min-height: 44px; }
+.numberField input { min-height: 44px; box-sizing: border-box; width: 100%; }
 
 .updateChip {
   display: inline-flex;
@@ -197,7 +201,6 @@
   width: 100%;
 }
 
-/* ── Responsive ───────────────────────────────────────────────────────────── */
 
 @media (max-width: 768px) {
   .toolbar {
@@ -223,4 +226,22 @@
     min-width: 36px;
     padding: 8px;
   }
+}
+
+.embeddedTools .btn { min-width: 44px; height: 44px; padding: 8px; }
+.embeddedTools .presetButton[aria-pressed="true"] { box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 5px var(--bg-pane); }
+
+.embeddedTools { display: flex; gap: 2px; align-items: center; }
+[data-dock="left"] .embeddedTools, [data-dock="right"] .embeddedTools { flex-direction: column; }
+[data-dock="top"] .embeddedTools, [data-dock="bottom"] .embeddedTools, [data-dock="floating"] .embeddedTools { flex-wrap: wrap; }
+.grip { flex: 0 0 auto; display: grid; place-items: center; width: 16px; height: 44px; cursor: grab; touch-action: none; }
+.grip::before { content: ""; width: 4px; height: 24px; border-radius: 2px; background: var(--text-faint); }
+[data-dock="left"] .grip, [data-dock="right"] .grip { width: 44px; height: 16px; }
+[data-dock="left"] .grip::before, [data-dock="right"] .grip::before { width: 24px; height: 4px; }
+.toolSeparator { width: 1px; height: 28px; background: var(--border); }
+[data-dock="left"] .toolSeparator, [data-dock="right"] .toolSeparator { width: 28px; height: 1px; }
+[data-dock="top"] .toolGrid, [data-dock="bottom"] .toolGrid, [data-dock="floating"] .toolGrid { display: contents; }
+.toolGrid { display: grid; gap: 2px; justify-items: center; align-items: center; }
+[data-dock="left"] .toolGrid, [data-dock="right"] .toolGrid {
+  grid-auto-flow: column; grid-template-rows: repeat(auto-fill, 44px); grid-auto-columns: 44px;
 }

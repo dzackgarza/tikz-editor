@@ -1,3 +1,4 @@
+import type { LatticeTransform } from "tikz-editor/edit/snapping";
 import {
   generateComplexPathSource,
   generateComplexPathSegmentSource,
@@ -8,7 +9,7 @@ import {
 } from "tikz-editor/edit/element-templates";
 import type { WorldPoint } from "../coords/types";
 
-import { resolveBezierControlsFromBend } from "./interaction-helpers";
+import { resolveBezierControlsFromBend, type BezierLattice } from "./interaction-helpers";
 
 const MIN_SEGMENT_LENGTH_PT = 1e-3;
 export const PATH_TOOL_CLOSE_RADIUS_PX = 10;
@@ -31,6 +32,8 @@ export type PathToolGestureSegment = {
   endAnchor?: AnchorReference;
   bendWorld: WorldPoint;
   asBezier: boolean;
+  latticeLock?: boolean;
+  latticeTransform?: LatticeTransform;
 };
 
 export function createPathToolDraft(
@@ -90,14 +93,15 @@ export function appendPathToolLineSegment(draft: PathToolDraft, endWorld: WorldP
 export function appendPathToolBezierSegment(
   draft: PathToolDraft,
   endWorld: WorldPoint,
-  bendWorld: WorldPoint
+  bendWorld: WorldPoint,
+  lattice: BezierLattice
 ): PathToolDraft {
   if (pathToolWouldCreateDegenerateSegment(draft, endWorld)) {
     return draft;
   }
 
   const from = pathToolCurrentPoint(draft);
-  const controls = resolveBezierControlsFromBend(from, endWorld, bendWorld);
+  const controls = resolveBezierControlsFromBend(from, endWorld, bendWorld, lattice);
 
   return {
     ...draft,
@@ -118,7 +122,7 @@ export function appendPathToolSegmentFromGesture(
   segment: PathToolGestureSegment
 ): PathToolDraft {
   const nextDraft = segment.asBezier
-    ? appendPathToolBezierSegment(draft, segment.endWorld, segment.bendWorld)
+    ? appendPathToolBezierSegment(draft, segment.endWorld, segment.bendWorld, segment.latticeLock ? { transform: segment.latticeTransform } : null)
     : appendPathToolLineSegment(draft, segment.endWorld);
   if (nextDraft === draft || !segment.endAnchor) {
     return nextDraft;
@@ -158,12 +162,6 @@ export function generatePathToolSource(draft: PathToolDraft, options: { closed: 
   });
 }
 
-/**
- * Generate the segment source for appending/prepending to an existing path.
- * For "end": returns segment operators like `-- (x,y) -- (x2,y2)`.
- * For "start": reverses segments and returns `(newStart) -- ... --`
- * (ending with an operator, no final coordinate, since the existing body provides it).
- */
 export function generateAppendSegmentSource(draft: PathToolDraft): string | null {
   if (draft.segments.length === 0) return null;
   const end = draft.appendTarget?.end ?? "end";
@@ -172,8 +170,6 @@ export function generateAppendSegmentSource(draft: PathToolDraft): string | null
     return generateComplexPathSegmentSource(draft.segments);
   }
 
-  // Prepend to start: reverse the drawn segments so they go from the
-  // new far end back to the old start point.
   const { startWorld: newStart, startAnchor: newStartAnchor, segments: revSegs } = reverseComplexPathSegments(
     draft.startWorld,
     draft.segments,

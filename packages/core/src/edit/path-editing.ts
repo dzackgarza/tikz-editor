@@ -1,5 +1,8 @@
 import type { CoordinateItem, PathItem, PathKeywordItem, PathStatement } from "../ast/types.js";
+import type { WorldPoint, WorldVector } from "../coords/points.js";
 import type { EditHandle } from "../semantic/types.js";
+import { tangentAtPlacementSegment } from "../semantic/path/path-attached.js";
+import { closestPointOnCubic, closestPointOnLine } from "./curve-math.js";
 import { parseTikzForEdit, type EditParseOptions } from "./parse-options.js";
 import { findPathStatementById } from "./statement-find.js";
 
@@ -48,10 +51,15 @@ export type PathHandleResolution =
   | { kind: "found"; handle: EditHandle; anchorIndex: number }
   | { kind: "missing"; reason: string };
 
+export type ExplicitPathAnalysisOptions = {
+  allowAttachedNodes?: boolean;
+};
+
 export function resolveEligibleExplicitPath(
   source: string,
   elementId: string,
-  parseOptions: EditParseOptions = {}
+  parseOptions: EditParseOptions = {},
+  options: ExplicitPathAnalysisOptions = {}
 ): PathEditEligibility {
   const parsed = parseTikzForEdit(source, {
     ...parseOptions,
@@ -60,7 +68,7 @@ export function resolveEligibleExplicitPath(
   if (!statement) {
     return { kind: "ineligible", reason: "Selected element is not a path statement." };
   }
-  return analyzeExplicitPathStatement(source, statement);
+  return analyzeExplicitPathStatement(source, statement, options);
 }
 
 export function resolveActivePathPointHandle(
@@ -119,6 +127,74 @@ export function resolvePathControlHandle(
   return currentSourceText === handle.sourceText ? handle : null;
 }
 
+export function resolveAnchorWorld(
+  editHandles: readonly EditHandle[],
+  sourceId: string,
+  anchor: ExplicitPathAnchor,
+  source: string
+): WorldPoint | null {
+  const handle = editHandles.find(
+    (candidate) =>
+      candidate.sourceRef.sourceId === sourceId &&
+      candidate.kind === "path-point" &&
+      spansEqual(candidate.sourceRef.sourceSpan, anchor.item.span)
+  );
+  if (!handle) {
+    return null;
+  }
+  const currentSourceText = source.slice(handle.sourceRef.sourceSpan.from, handle.sourceRef.sourceSpan.to);
+  return currentSourceText === handle.sourceText ? handle.world : null;
+}
+
+export type ClosestSegmentPoint = {
+  segmentIndex: number;
+  t: number;
+  point: WorldPoint;
+  tangent: WorldVector;
+  distance: number;
+};
+
+export function findClosestSegmentWorldPoint(
+  editHandles: readonly EditHandle[],
+  sourceId: string,
+  analysis: ExplicitPathAnalysis,
+  pointer: WorldPoint,
+  source: string
+): ClosestSegmentPoint | null {
+  let best: ClosestSegmentPoint | null = null;
+  for (const [segmentIndex, segment] of analysis.segments.entries()) {
+    const from = resolveAnchorWorld(editHandles, sourceId, analysis.anchors[segment.startAnchorIndex], source);
+    const to = resolveAnchorWorld(editHandles, sourceId, analysis.anchors[segment.endAnchorIndex], source);
+    if (!from || !to) {
+      continue;
+    }
+    let closest: { t: number; point: WorldPoint };
+    let tangent: WorldVector;
+    if (segment.kind === "line") {
+      closest = closestPointOnLine(pointer, from, to);
+      tangent = tangentAtPlacementSegment({ kind: "line", from, to }, closest.t);
+    } else {
+      const control1Item = analysis.statement.items[segment.control1Index];
+      const control2Item = analysis.statement.items[segment.control2Index];
+      if (control1Item?.kind !== "Coordinate" || control2Item?.kind !== "Coordinate") {
+        continue;
+      }
+      const c1 = resolvePathControlHandle(editHandles, sourceId, control1Item, source)?.world ?? null;
+      const c2 = segment.usedAnd ? resolvePathControlHandle(editHandles, sourceId, control2Item, source)?.world ?? null : c1;
+      if (!c1 || !c2) {
+        continue;
+      }
+      closest = closestPointOnCubic(pointer, from, c1, c2, to);
+      tangent = tangentAtPlacementSegment({ kind: "cubic", from, c1, c2, to }, closest.t);
+    }
+    const distance = Math.hypot(closest.point.x - pointer.x, closest.point.y - pointer.y);
+    if (!best || distance < best.distance) {
+      best = { segmentIndex, t: closest.t, point: closest.point, tangent, distance };
+    }
+  }
+  return best;
+}
+
 export function buildStatementText(source: string, analysis: ExplicitPathAnalysis, body: string): string {
   return `${analysis.prefix}${body}${analysis.suffix}`;
 }
@@ -140,8 +216,14 @@ export function buildPathBodyFromSegments(
   return parts.join(" ");
 }
 
-export function analyzeExplicitPathStatement(source: string, statement: PathStatement): PathEditEligibility {
-  const firstItem = statement.items[0];
+export function analyzeExplicitPathStatement(
+  source: string,
+  statement: PathStatement,
+  options: ExplicitPathAnalysisOptions = {}
+): PathEditEligibility {
+  const allowAttachedNodes = options.allowAttachedNodes === true;
+  const start = statement.items.findIndex((item) => item.kind !== "PathOption");
+  const firstItem = start < 0 ? undefined : statement.items[start];
   const lastItem = statement.items[statement.items.length - 1];
   if (!firstItem || !lastItem) {
     return { kind: "ineligible", reason: "Path has no editable items." };
@@ -150,14 +232,15 @@ export function analyzeExplicitPathStatement(source: string, statement: PathStat
     return { kind: "ineligible", reason: "Only explicit coordinate paths can be edited this way." };
   }
 
+  const firstAttachedEnd = allowAttachedNodes ? attachedItemsEnd(statement.items, start) : start;
   const anchors: ExplicitPathAnchor[] = [{
     index: 0,
-    coordinateIndex: 0,
+    coordinateIndex: start,
     item: firstItem,
-    raw: source.slice(firstItem.span.from, firstItem.span.to)
+    raw: source.slice(firstItem.span.from, statement.items[firstAttachedEnd].span.to)
   }];
   const segments: ExplicitPathSegment[] = [];
-  let cursor = 0;
+  let cursor = firstAttachedEnd;
   let closed = false;
   let closureKind: ExplicitPathAnalysis["closureKind"] = null;
 
@@ -195,11 +278,13 @@ export function analyzeExplicitPathStatement(source: string, statement: PathStat
         return { kind: "ineligible", reason: unsupportedItemReason(target) };
       }
       const anchorIndex = anchors.length;
+      const attachedEnd = allowAttachedNodes ? attachedItemsEnd(statement.items, cursor + 2) : cursor + 2;
+      const rawEnd = statement.items[attachedEnd].span.to;
       anchors.push({
         index: anchorIndex,
         coordinateIndex: cursor + 2,
         item: target,
-        raw: source.slice(target.span.from, target.span.to)
+        raw: source.slice(target.span.from, rawEnd)
       });
       segments.push({
         kind: "line",
@@ -207,14 +292,14 @@ export function analyzeExplicitPathStatement(source: string, statement: PathStat
         endAnchorIndex: anchorIndex,
         operatorIndex: cursor + 1,
         targetIndex: cursor + 2,
-        raw: source.slice(operator.span.from, target.span.to),
+        raw: source.slice(operator.span.from, rawEnd),
         closesPath: false
       });
-      cursor = cursor + 2;
+      cursor = attachedEnd;
       continue;
     }
     if (operator.keyword === "..") {
-      const parsedCurve = parseCurvePattern(statement.items, cursor + 1);
+      const parsedCurve = parseCurvePattern(statement.items, cursor + 1, allowAttachedNodes);
       if (!parsedCurve) {
         return { kind: "ineligible", reason: "Only explicit `.. controls ... ..` cubic segments can be edited." };
       }
@@ -239,11 +324,15 @@ export function analyzeExplicitPathStatement(source: string, statement: PathStat
         break;
       }
       const anchorIndex = anchors.length;
+      const attachedEnd = allowAttachedNodes
+        ? attachedItemsEnd(statement.items, parsedCurve.targetIndex)
+        : parsedCurve.targetIndex;
+      const rawEnd = statement.items[attachedEnd].span.to;
       anchors.push({
         index: anchorIndex,
         coordinateIndex: parsedCurve.targetIndex,
         item: parsedCurve.target,
-        raw: source.slice(parsedCurve.target.span.from, parsedCurve.target.span.to)
+        raw: source.slice(parsedCurve.target.span.from, rawEnd)
       });
       segments.push({
         kind: "cubic",
@@ -251,13 +340,13 @@ export function analyzeExplicitPathStatement(source: string, statement: PathStat
         endAnchorIndex: anchorIndex,
         operatorIndex: cursor + 1,
         targetIndex: parsedCurve.targetIndex,
-        raw: source.slice(operator.span.from, parsedCurve.target.span.to),
+        raw: source.slice(operator.span.from, rawEnd),
         closesPath: false,
         control1Index: parsedCurve.control1Index,
         control2Index: parsedCurve.control2Index,
         usedAnd: parsedCurve.usedAnd
       });
-      cursor = parsedCurve.targetIndex;
+      cursor = attachedEnd;
       continue;
     }
     return { kind: "ineligible", reason: `Paths using \`${operator.keyword}\` are not editable by these commands.` };
@@ -281,7 +370,19 @@ export function analyzeExplicitPathStatement(source: string, statement: PathStat
   };
 }
 
-function parseCurvePattern(items: readonly PathItem[], startIndex: number): {
+function attachedItemsEnd(items: readonly PathItem[], index: number): number {
+  let end = index;
+  while (end + 1 < items.length && isAttachedItem(items[end + 1])) {
+    end += 1;
+  }
+  return end;
+}
+
+function isAttachedItem(item: PathItem): boolean {
+  return item.kind === "Node" || item.kind === "CoordinateOperation";
+}
+
+function parseCurvePattern(items: readonly PathItem[], startIndex: number, allowAttachedNodes: boolean): {
   control1Index: number;
   control2Index: number;
   targetIndex: number;
@@ -321,7 +422,7 @@ function parseCurvePattern(items: readonly PathItem[], startIndex: number): {
   }
 
   const afterTarget = items[cursor + 2];
-  if (afterTarget && afterTarget.kind !== "PathKeyword") {
+  if (afterTarget && afterTarget.kind !== "PathKeyword" && !(allowAttachedNodes && isAttachedItem(afterTarget))) {
     return null;
   }
 

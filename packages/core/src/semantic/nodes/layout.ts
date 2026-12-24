@@ -17,6 +17,27 @@ const PLAIN_TEXT_SERIF_FONT_STACK = "MJX-NCM, CMU Serif, Latin Modern Roman, Tim
 const PLAIN_TEXT_SANS_FONT_STACK = "MJX-NCM-Sans, CMU Sans Serif, Latin Modern Sans, Helvetica, Arial, sans-serif";
 const PLAIN_TEXT_MONO_FONT_STACK = "MJX-NCM-Monospace, Latin Modern Mono, CMU Typewriter Text, Courier New, monospace";
 
+export function parseImageNodeText(text: string): { fileName: string; widthPt: number; heightPt: number; angleDeg: number } | null {
+  const match = /^\\includegraphics\[([^\]]+)\]\{([^{}\r\n]+)\}$/u.exec(text.trim());
+  if (!match) return null;
+  const options = new Map<string, string>();
+  for (const part of match[1].split(",")) {
+    const option = /^\s*([a-z]+)\s*=\s*([^,]+)\s*$/iu.exec(part);
+    if (!option) return null;
+    options.set(option[1].toLowerCase(), option[2]);
+  }
+  const widthPt = parseLength(options.get("width") ?? "", "pt");
+  if (widthPt == null || widthPt <= 0) return null;
+  const heightRaw = options.get("height");
+  const heightPt = heightRaw === undefined ? widthPt : parseLength(heightRaw, "pt");
+  if (heightPt == null || heightPt <= 0) return null;
+  const angleDeg = Number(options.get("angle") ?? "0");
+  if (!Number.isFinite(angleDeg)) return null;
+  const fileName = match[2].trim();
+  if (fileName.startsWith("/") || fileName.includes("..") || /^[a-z]+:/iu.test(fileName)) return null;
+  return { fileName, widthPt, heightPt, angleDeg };
+}
+
 let plainTextMeasureContext: CanvasRenderingContext2D | null | undefined;
 
 type PlainTextBlockMetrics = {
@@ -142,6 +163,37 @@ export function resolveNodeLayout(
   const explicitLineBreaksActive = textWidth != null || noWidthHalignEnabled;
   const normalizedText = normalizeTextForLineBreakPolicy(text, explicitLineBreaksActive);
 
+  const image = parseImageNodeText(normalizedText);
+  if (image) {
+    const width = image.widthPt + innerXSep * 2;
+    const height = image.heightPt + innerYSep * 2;
+    const visualWidth = Math.max(width, minWidth);
+    const visualHeight = Math.max(height, minHeight);
+    const resolvedOuterX = outerXSep ?? outerSep;
+    const resolvedOuterY = outerYSep ?? outerSep;
+    return {
+      textLines: [normalizedText],
+      textBlockWidth: image.widthPt,
+      textBlockHeight: image.heightPt,
+      textRenderInfo: { mode: "image", ...image },
+      naturalWidth: width,
+      naturalHeight: height,
+      minimumWidth: minWidth,
+      minimumHeight: minHeight,
+      lineWidth: style.lineWidth,
+      outerXSep: resolvedOuterX,
+      outerYSep: resolvedOuterY,
+      visualWidth,
+      visualHeight,
+      visualRadius: Math.max(visualWidth, visualHeight) / 2,
+      anchorHalfWidth: visualWidth / 2 + resolvedOuterX,
+      anchorHalfHeight: visualHeight / 2 + resolvedOuterY,
+      anchorRadius: Math.max(visualWidth / 2 + resolvedOuterX, visualHeight / 2 + resolvedOuterY),
+      baseLineY: 0,
+      midLineY: 0
+    };
+  }
+
   let textRenderInfo: NodeTextRenderInfo = { mode: "plain" };
   let textLines = computeNodeTextLines(normalizedText, textWidth, charWidth);
   let textNaturalWidth: number;
@@ -169,7 +221,6 @@ export function resolveNodeLayout(
   })();
 
   if (measuredText) {
-    // We trust MathJax for block metrics/wrapping; line-level alignment inside the block is best-effort for now.
     textLines = splitNodeLines(normalizedText);
     textNaturalWidth = measuredText.width;
     textNaturalHeight = measuredText.height;
@@ -191,8 +242,6 @@ export function resolveNodeLayout(
     midLineY = plainMetrics.midLineY;
   }
 
-  // Empty node text should not contribute a synthetic baseline line box
-  // unless explicit text metrics were requested.
   if (normalizedText.length === 0 && textHeightOverride == null && textDepthOverride == null) {
     textLines = [""];
     textNaturalWidth = 0;

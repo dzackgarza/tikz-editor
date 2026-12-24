@@ -12,6 +12,7 @@ export type PlatformPersistence = {
 };
 
 export type PlatformClipboard = {
+  readonly nativeText?: boolean;
   readText?: () => Promise<string>;
   writeText?: (text: string) => Promise<void>;
   readCustomText?: (

@@ -482,7 +482,7 @@ describe("styles cascade model", () => {
   it.each([
     { source: "[pattern=none]", expected: "solid" },
     { source: "[pattern=north east lines]", expected: "pattern" },
-    { source: "[shade]", expected: "gradient" }
+    { source: "[shade]", expected: "linear-gradient" }
   ])("coerces fill mode from $source", ({ source, expected }) => {
     const model = directStylesModel(
       source,
@@ -698,7 +698,7 @@ describe("styles cascade model", () => {
           context: { fillColor: null, patternColor: null, shading: "axis", pattern: "dots" },
           write: testWriteTarget({ key: "fill" })
         },
-        expected: "gradient"
+        expected: "linear-gradient"
       },
       {
         contribution: { shading: "axis" },
@@ -1591,7 +1591,7 @@ describe("styles cascade integration edits", () => {
     const commandSection = model.sections.find((s) => s.kind === "command");
     expect(commandSection).toBeDefined();
 
-    const mutations = buildFillModeSetPropertyMutations("gradient", {});
+    const mutations = buildFillModeSetPropertyMutations("linear-gradient", {});
     const actions = mutations.flatMap((mutation) =>
       planStylesSetPropertyActions(commandSection!.writeTargets, mutation)
     );
@@ -1627,7 +1627,7 @@ describe("styles cascade integration edits", () => {
     });
     expect(shadedModel.sections[0]?.addPropertyTemplates["fill-mode"]).toMatchObject({
       kind: "fillMode",
-      value: "gradient"
+      value: "linear-gradient"
     });
   });
 

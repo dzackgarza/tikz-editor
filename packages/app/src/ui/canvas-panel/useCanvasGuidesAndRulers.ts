@@ -1,9 +1,12 @@
-import { useCallback, useMemo, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
+import { resolveFigureCoordinateFrame } from "tikz-editor/edit/coordinate-frame";
+import type { EditParseOptions } from "tikz-editor/edit/parse-options";
+import { applyMatrix, inverseMatrix } from "tikz-editor/semantic/transform";
+import { pt, worldPoint } from "tikz-editor/coords/index";
+import { useCallback, useLayoutEffect, useMemo, useState, type Dispatch, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject, type SetStateAction } from "react";
 import { viewportPoint as makeViewportPoint, clientPoint as makeClientPoint, px } from "tikz-editor/coords/index";
 import {
+  buildRulerTicks,
   buildTicks,
-  buildValueSequence,
-  isMultipleOfStep,
   resolveOverlayGridSteps,
   toViewportXFromWorld,
   toViewportYFromWorld,
@@ -18,11 +21,15 @@ import {
   upsertGuideValue
 } from "./panel-helpers";
 import type { CanvasTransform } from "../../store/types";
+import { useSettingsStore } from "../../settings/useSettingsStore";
 import type { ClientPoint } from "../coords/types";
 import type { GuideDragState, GuideOrientation, GuidePreview, GuidesState } from "./types";
 import type { SvgViewBox } from "tikz-editor/svg/index";
 
 export type GridLines = {
+  transform?: string;
+  xMin: number;
+  xMax: number;
   verticalMinor: number[];
   verticalMajor: number[];
   verticalAxisX: number | null;
@@ -34,21 +41,22 @@ export type GridLines = {
 };
 
 export type UseCanvasGuidesAndRulersArgs = {
+  source?: string;
+  parseOptions?: EditParseOptions;
   showGuides: boolean;
   guides: GuidesState;
   guidePreview: GuidePreview | null;
-  snapModes: {
-    guides: boolean;
-    grid: boolean;
-    points: boolean;
-    gaps: boolean;
-  };
+  latticeLock: boolean;
+  snapObjects: boolean;
+  snapAlignment: boolean;
   gridMinorTargetPx: number;
   canvasTransform: CanvasTransform;
   svgResult: { viewBox: SvgViewBox } | null;
   visibleRanges: VisibleRanges | null;
   showGrid: boolean;
+  showRulers: boolean;
   viewportRef: RefObject<HTMLDivElement | null>;
+  topRulerRef: RefObject<SVGSVGElement | null>;
   svgResultRef: MutableRefObject<{ viewBox: SvgViewBox } | null>;
   canvasTransformRef: MutableRefObject<CanvasTransform>;
   guideDragRef: MutableRefObject<GuideDragState | null>;
@@ -58,16 +66,22 @@ export type UseCanvasGuidesAndRulersArgs = {
 
 export function useCanvasGuidesAndRulers(args: UseCanvasGuidesAndRulersArgs) {
   const {
+    source,
+    parseOptions,
     showGuides,
     guides,
     guidePreview,
-    snapModes,
+    latticeLock,
+    snapObjects,
+    snapAlignment,
     gridMinorTargetPx,
     canvasTransform,
     svgResult,
     visibleRanges,
     showGrid,
+    showRulers,
     viewportRef,
+    topRulerRef,
     svgResultRef,
     canvasTransformRef,
     guideDragRef,
@@ -75,28 +89,38 @@ export function useCanvasGuidesAndRulers(args: UseCanvasGuidesAndRulersArgs) {
     LEFT_RULER_DRAG_SOURCE_WIDTH_PX
   } = args;
 
+  const latticeTransform = useMemo(() => source != null ? resolveFigureCoordinateFrame(source, parseOptions) : undefined, [source, parseOptions]);
+  const latticeRanges = useMemo(() => {
+    if (!visibleRanges || !latticeTransform) return visibleRanges;
+    const inverse = inverseMatrix(latticeTransform);
+    if (!inverse) return visibleRanges;
+    const corners = [visibleRanges.worldMinX, visibleRanges.worldMaxX].flatMap((x) => [visibleRanges.worldMinY, visibleRanges.worldMaxY].map((y) => applyMatrix(inverse, worldPoint(pt(x), pt(y)))));
+    return { ...visibleRanges, worldMinX: Math.min(...corners.map((point) => point.x)), worldMaxX: Math.max(...corners.map((point) => point.x)), worldMinY: Math.min(...corners.map((point) => point.y)), worldMaxY: Math.max(...corners.map((point) => point.y)) };
+  }, [visibleRanges, latticeTransform]);
+
   const snapGuideInput = useMemo(
     () => ({
-      x: showGuides && snapModes.guides ? guides.vertical : [],
-      y: showGuides && snapModes.guides ? guides.horizontal : []
+      x: showGuides && snapAlignment ? guides.vertical : [],
+      y: showGuides && snapAlignment ? guides.horizontal : []
     }),
-    [guides.horizontal, guides.vertical, showGuides, snapModes.guides]
+    [guides.horizontal, guides.vertical, showGuides, snapAlignment]
   );
 
   const snapSettingsPatch = useMemo(
     () => ({
-      grid: {
-        enabled: snapModes.grid,
-        minorTargetPx: px(gridMinorTargetPx)
+      latticeLock,
+      latticeTransform,
+      objects: {
+        enabled: snapObjects
       },
       points: {
-        enabled: snapModes.points
+        enabled: snapAlignment
       },
       gaps: {
-        enabled: snapModes.gaps
+        enabled: snapAlignment
       }
     }),
-    [snapModes.gaps, snapModes.grid, snapModes.points, gridMinorTargetPx]
+    [latticeTransform, latticeLock, snapObjects, snapAlignment]
   );
 
   const renderedGuides = useMemo(() => {
@@ -132,8 +156,8 @@ export function useCanvasGuidesAndRulers(args: UseCanvasGuidesAndRulersArgs) {
     [canvasTransform.scale, gridMinorTargetPx]
   );
 
-  const rulers = useMemo(() => {
-    if (!svgResult || !visibleRanges) {
+  const latticeTicks = useMemo(() => {
+    if (!svgResult || !latticeRanges) {
       return {
         topTicks: [] as RulerTick[],
         leftTicks: [] as RulerTick[]
@@ -142,74 +166,98 @@ export function useCanvasGuidesAndRulers(args: UseCanvasGuidesAndRulersArgs) {
 
     const { majorStep, minorStep } = overlayGridSteps;
     const topTicks = buildTicks(
-      visibleRanges.worldMinX,
-      visibleRanges.worldMaxX,
+      latticeRanges.worldMinX,
+      latticeRanges.worldMaxX,
       minorStep,
       majorStep,
-      (value) => toViewportXFromWorld(value, svgResult.viewBox, canvasTransform)
+      (value) => toViewportXFromWorld(latticeTransform ? latticeTransform.a * value + latticeTransform.e : value, svgResult.viewBox, canvasTransform)
     );
 
     const leftTicks = buildTicks(
-      visibleRanges.worldMinY,
-      visibleRanges.worldMaxY,
+      latticeRanges.worldMinY,
+      latticeRanges.worldMaxY,
       minorStep,
       majorStep,
-      (value) => toViewportYFromWorld(value, svgResult.viewBox, canvasTransform)
+      (value) => toViewportYFromWorld(latticeTransform ? latticeTransform.d * value + latticeTransform.f : value, svgResult.viewBox, canvasTransform)
     );
 
     return { topTicks, leftTicks };
-  }, [canvasTransform, overlayGridSteps, svgResult, visibleRanges]);
+  }, [latticeTransform, canvasTransform, overlayGridSteps, svgResult, latticeRanges]);
+
+  const uiFontSizePx = useSettingsStore((s) => s.settings.general.uiFontSizePx);
+  const [labelFontPx, setLabelFontPx] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const ruler = topRulerRef.current;
+    setLabelFontPx(ruler ? parseFloat(getComputedStyle(ruler).fontSize) : null);
+  }, [topRulerRef, showRulers, uiFontSizePx]);
+
+  const rulers = useMemo(() => {
+    if (!svgResult || !visibleRanges || labelFontPx === null) {
+      return {
+        topTicks: [] as RulerTick[],
+        leftTicks: [] as RulerTick[]
+      };
+    }
+    return {
+      topTicks: buildRulerTicks(visibleRanges.worldMinX, visibleRanges.worldMaxX, canvasTransform.scale, labelFontPx, (value) =>
+        toViewportXFromWorld(value, svgResult.viewBox, canvasTransform)
+      ),
+      leftTicks: buildRulerTicks(visibleRanges.worldMinY, visibleRanges.worldMaxY, canvasTransform.scale, labelFontPx, (value) =>
+        toViewportYFromWorld(value, svgResult.viewBox, canvasTransform)
+      )
+    };
+  }, [canvasTransform, svgResult, visibleRanges, labelFontPx]);
 
   const gridLines = useMemo((): GridLines | null => {
     if (!svgResult || !visibleRanges || !showGrid) return null;
 
-    const { minorStep, majorStep } = overlayGridSteps;
-
-    const worldXs = buildValueSequence(visibleRanges.worldMinX, visibleRanges.worldMaxX, minorStep, 1000);
-    const worldYs = buildValueSequence(visibleRanges.worldMinY, visibleRanges.worldMaxY, minorStep, 1000);
-
     const verticalMinor: number[] = [];
     const verticalMajor: number[] = [];
-    const verticalAxisX = rangeContainsZero(visibleRanges.worldMinX, visibleRanges.worldMaxX) ? 0 : null;
-    for (const worldX of worldXs) {
-      if (isZeroGridValue(worldX)) {
+    let verticalAxisX: number | null = null;
+    for (const tick of latticeTicks.topTicks) {
+      if (isZeroGridValue(tick.worldValue)) {
+        verticalAxisX = tick.worldValue;
         continue;
       }
-      if (isMultipleOfStep(worldX, majorStep)) {
-        verticalMajor.push(worldX);
+      if (tick.major) {
+        verticalMajor.push(tick.worldValue);
       } else {
-        verticalMinor.push(worldX);
+        verticalMinor.push(tick.worldValue);
       }
     }
 
     const horizontalMinor: number[] = [];
     const horizontalMajor: number[] = [];
-    const horizontalAxisY = rangeContainsZero(visibleRanges.worldMinY, visibleRanges.worldMaxY)
-      ? worldToSvgY(0, svgResult.viewBox)
-      : null;
-    for (const worldY of worldYs) {
-      const svgY = worldToSvgY(worldY, svgResult.viewBox);
-      if (isZeroGridValue(worldY)) {
+    let horizontalAxisY: number | null = null;
+    for (const tick of latticeTicks.leftTicks) {
+      const svgY = worldToSvgY(tick.worldValue, svgResult.viewBox);
+      if (isZeroGridValue(tick.worldValue)) {
+        horizontalAxisY = svgY;
         continue;
       }
-      if (isMultipleOfStep(worldY, majorStep)) {
+      if (tick.major) {
         horizontalMajor.push(svgY);
       } else {
         horizontalMinor.push(svgY);
       }
     }
 
+    const frame = latticeTransform;
+    const k = 2 * svgResult.viewBox.y + svgResult.viewBox.height;
     return {
+      transform: frame ? `matrix(${frame.a},${-frame.b},${-frame.c},${frame.d},${frame.c * k + frame.e},${k * (1 - frame.d) - frame.f})` : undefined,
+      xMin: latticeRanges?.worldMinX ?? visibleRanges.worldMinX,
+      xMax: latticeRanges?.worldMaxX ?? visibleRanges.worldMaxX,
       verticalMinor,
       verticalMajor,
       verticalAxisX,
       horizontalMinor,
       horizontalMajor,
       horizontalAxisY,
-      yMin: visibleRanges.svgMinY,
-      yMax: visibleRanges.svgMaxY
+      yMin: worldToSvgY(latticeRanges?.worldMaxY ?? visibleRanges.worldMaxY, svgResult.viewBox),
+      yMax: worldToSvgY(latticeRanges?.worldMinY ?? visibleRanges.worldMinY, svgResult.viewBox)
     };
-  }, [overlayGridSteps, showGrid, svgResult, visibleRanges]);
+  }, [latticeTransform, latticeRanges, latticeTicks, showGrid, svgResult, visibleRanges]);
 
   const resolveGuideFromClient = useCallback(
     (orientation: GuideOrientation, clientPoint: ClientPoint): { value: number; overViewport: boolean } | null => {
@@ -324,8 +372,6 @@ export function useCanvasGuidesAndRulers(args: UseCanvasGuidesAndRulersArgs) {
 
       const rect = event.currentTarget.getBoundingClientRect();
       const viewportPoint = makeViewportPoint(px(event.clientX - rect.left), px(event.clientY - rect.top));
-      // Keep guide drags on the canvas-adjacent side so the code-panel splitter
-      // can still be grabbed reliably near the outer edge.
       if (viewportPoint.x < rect.width - LEFT_RULER_DRAG_SOURCE_WIDTH_PX) {
         return;
       }
@@ -370,8 +416,4 @@ export function useCanvasGuidesAndRulers(args: UseCanvasGuidesAndRulersArgs) {
 
 function isZeroGridValue(value: number): boolean {
   return Math.abs(value) < 1e-8;
-}
-
-function rangeContainsZero(min: number, max: number): boolean {
-  return min <= 0 && max >= 0;
 }

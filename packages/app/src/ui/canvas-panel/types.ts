@@ -1,8 +1,10 @@
+import type { CurveRun, FreehandInterpretation, FreehandToolDraft, StrokeEnds } from "./freehand-tool";
+import type { OriginalStroke } from "../../original-ink";
 import type { AdornmentOwnerGeometry, Span, Statement } from "tikz-editor/ast/types";
 import type { ComplexPathSegment } from "tikz-editor/edit/element-templates";
 import type { EditAction, ResizeRole } from "tikz-editor/edit/actions";
 import type { EditParseOptions } from "tikz-editor/edit/parse-options";
-import type { SelectionGeometry, SnapContext, SnapLine } from "tikz-editor/edit/snapping";
+import type { SelectionGeometry, SnapContext, SnapLine, LatticeTransform } from "tikz-editor/edit/snapping";
 import type { EditHandle, NodeAnchorTarget, SceneElement, SceneText } from "tikz-editor/semantic/types";
 import type { SvgViewBox } from "tikz-editor/svg/index";
 import type { NodeTextLayoutKind } from "tikz-editor/text/types";
@@ -33,10 +35,16 @@ export type CanvasSvgRenderModel = SessionSnapshot["svgModel"];
 
 export type CanvasEditParseOptions = EditParseOptions;
 
+export type EditBase = {
+  source: string;
+  editHandles?: EditHandle[];
+};
+
 export type ApplyActionWithFeedbackFn = (
   action: EditAction,
   historyMergeKey?: string,
-  sourceOverride?: string
+  base?: EditBase,
+  recordInHistory?: boolean
 ) => ApplyActionFeedback;
 
 export type CanvasContextMenuState = {
@@ -119,7 +127,9 @@ export type DragState =
       pointerId: number;
       elementIds: string[];
       startWorld: WorldPoint;
+      startClient: ClientPoint;
       adornmentDragFromText?: boolean;
+      base: Required<EditBase>;
       lastAppliedTotalDelta: WorldVector;
       adornmentDrag?: {
         ownerPoint: WorldPoint;
@@ -167,6 +177,8 @@ export type DragState =
             yshift: number;
           }
         | null;
+      latticeLock?: boolean;
+      latticeTransform?: LatticeTransform;
       measurementMode: "center" | "opposite-corner";
       preserveAspectDuringResize: boolean;
       historyMergeKey: string;
@@ -203,6 +215,7 @@ export type DragState =
       gridResizeSnap: GridResizeSnapConfig | null;
       historyMergeKey: string;
       activeEndpointAnchor: NodeAnchorTarget | null;
+      fromPenHold?: true;
     }
   | {
       kind: "pan";
@@ -217,6 +230,8 @@ export type DragState =
       currentWorld: WorldPoint;
       additive: boolean;
       baseSelectedIds: string[];
+      shape: "freehand" | "ellipse" | "rectangle";
+      points: WorldPoint[];
     }
   | {
       kind: "tool-create";
@@ -254,7 +269,7 @@ export type DragState =
       kind: "tool-freehand";
       pointerId: number;
       points: WorldPoint[];
-      minSampleDistanceWorld: number;
+      hold: { startClient: ClientPoint } | null;
     }
   ;
 
@@ -262,12 +277,17 @@ export type PendingAddedSelection = {
   beforeIds: Set<string>;
   preferredWorld: WorldPoint;
   preferredSourceId?: string;
+  editText: boolean;
 };
 
 export type PendingBezier = {
   startWorld: WorldPoint;
   endWorld: WorldPoint;
 };
+
+export type TapConstruction = "circle-diameter" | "circle-three-points" | "arc-three-points";
+export type TapDraft = { construction: TapConstruction; points: WorldPoint[] };
+export type ArcDraft = { center: WorldPoint; start?: WorldPoint; sweep?: number };
 
 export type PathAppendTarget = {
   elementId: string;
@@ -280,9 +300,25 @@ export type PathToolDraft = {
   appendTarget?: PathAppendTarget;
 };
 
-export type FreehandToolDraft = {
-  points: WorldPoint[];
-  minSampleDistanceWorld: number;
+export type { FreehandToolDraft } from "./freehand-tool";
+
+export type FreehandResultOffer = {
+  draft: FreehandToolDraft;
+  interpretation: FreehandInterpretation;
+  curve: { prefix: string; autoSmooth: boolean; ends: StrokeEnds; runs: CurveRun[] };
+  rawSource: string;
+  rawWorldPoints: WorldPoint[];
+  originalStroke: OriginalStroke | null;
+  baselineDrawing: string;
+  strokeId: string;
+  documentId: string;
+  baseSource: string;
+  smoothing: number;
+  from: number;
+  toleranceUnits: number;
+  zoom: number;
+  strokeColor: string;
+  sourceRevision: number;
 };
 
 export type TextSelectionOverlay = {
@@ -442,7 +478,37 @@ export type HandleDisplay =
       cursor: string;
       kind: "rotate-element";
       elementId: string;
+    }
+  | {
+      key: string;
+      point: SvgPoint;
+      cursor: string;
+      kind: "group-scale";
+      role: ResizeRole;
+      cornerWorld: WorldPoint;
+      pivotWorld: WorldPoint;
+    }
+  | {
+      key: string;
+      point: SvgPoint;
+      anchor: SvgPoint;
+      cursor: string;
+      kind: "group-rotate";
+      centerWorld: WorldPoint;
+    }
+  | {
+      key: string;
+      point: SvgPoint;
+      cursor: string;
+      kind: "shear";
+      role: ShearRole;
+      elementId: string;
+      edgeWorld: WorldPoint;
+      pivotWorld: WorldPoint;
     };
+
+export type ShearRole = "right" | "left" | "top" | "bottom";
+export type FrameMode = "scale" | "rotate-shear";
 
 export type OverlaySelectionState = {
   selectionBounds: SelectionBounds[];

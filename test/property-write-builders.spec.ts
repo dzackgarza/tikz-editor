@@ -57,10 +57,20 @@ describe("property write builders", () => {
       expect.objectContaining({ key: "fill", value: "black" })
     ]);
 
-    expect(buildFillModeSetPropertyMutations("gradient", {
+    expect(buildFillModeSetPropertyMutations("linear-gradient", {
       fillColor: "red",
       patternColor: "",
       shading: "radial",
+      pattern: "Lines"
+    })).toEqual([
+      expect.objectContaining({ key: "shade", value: "true" }),
+      expect.objectContaining({ key: "shading", value: "axis" })
+    ]);
+
+    expect(buildFillModeSetPropertyMutations("radial-gradient", {
+      fillColor: "red",
+      patternColor: "",
+      shading: "axis",
       pattern: "Lines"
     })).toEqual([
       expect.objectContaining({ key: "shade", value: "true" }),
@@ -172,14 +182,14 @@ describe("property write builders", () => {
       values: { xshift: 1, yshift: 2, xscale: 1, yscale: 1, rotate: 0 },
       presence: { shift: true, scale: false, xshift: false, yshift: false, xscale: false, yscale: false, rotate: false }
     }, "xshift", 3)).toEqual([
-      expect.objectContaining({ key: "xshift", value: "3pt" }),
-      expect.objectContaining({ key: "yshift", value: "2pt" })
+      expect.objectContaining({ key: "xshift", value: "0.1054cm" }),
+      expect.objectContaining({ key: "yshift", value: "0.0703cm" })
     ]);
     expect(buildTransformSetPropertyMutations({
       values: { xshift: 0, yshift: 0, xscale: 1, yscale: 1, rotate: 0 },
       presence: { shift: false, scale: false, xshift: false, yshift: true, xscale: false, yscale: false, rotate: false }
     }, "xshift", 2)).toEqual([
-      expect.objectContaining({ key: "xshift", value: "2pt" }),
+      expect.objectContaining({ key: "xshift", value: "0.0703cm" }),
       expect.objectContaining({ key: "yshift", value: "" })
     ]);
     expect(buildTransformSetPropertyMutations({

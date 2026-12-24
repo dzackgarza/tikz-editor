@@ -70,43 +70,42 @@
   font-display: swap;
 }
 
-/* ── Design tokens ──────────────────────────────────────────────────────────── */
 
 :root {
-  /* Fonts */
+  --rail-inset-left: 0px;
+  --rail-inset-right: 0px;
+  --rail-inset-top: 0px;
+  --rail-inset-bottom: 0px;
+  --panel-inset-right: 0px;
+  --panel-inset-bottom: 0px;
+  --keyboard-inset-bottom: 0px;
   --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
   --font-mono: ui-monospace, "JetBrains Mono", "Fira Code", "Cascadia Code", "Consolas", monospace;
 
-  /* Surface greys (neutral/macOS) — lightest to darkest */
-  --bg-pane:         #ffffff;   /* panel / editor backgrounds */
-  --bg-app:          #ececec;   /* app shell, toolbar */
-  --bg-header:       #f6f6f6;   /* panel headers, status bar */
-  --bg-canvas-panel: #e3e3e3;   /* canvas panel shell */
-  --bg-canvas-area:  #f0f0f0;   /* scrollable canvas background */
-  --bg-diagnostics:  #f9f9f9;   /* diagnostics strip */
+  --bg-pane:         #ffffff;
+  --bg-app:          #ececec;
+  --bg-header:       #f6f6f6;
+  --bg-canvas-panel: #e3e3e3;
+  --bg-canvas-area:  #f0f0f0;
+  --bg-diagnostics:  #f9f9f9;
 
-  /* Borders */
-  --border:          #d1d1d1;   /* main borders */
-  --border-light:    #e5e5e5;   /* subtle cell borders */
-  --border-lighter:  #f0f0f0;   /* very subtle dividers */
+  --border:          #d1d1d1;
+  --border-light:    #e5e5e5;
+  --border-lighter:  #f0f0f0;
 
-  /* Text */
-  --text:            #1e1e1e;   /* primary */
-  --text-muted:      #565656;   /* panel headers, labels */
-  --text-faint:      #6c6c6c;   /* secondary info */
-  --text-dim:        #969696;   /* hints, disabled, phase notes */
+  --text:            #1e1e1e;
+  --text-muted:      #565656;
+  --text-faint:      #6c6c6c;
+  --text-dim:        #969696;
 
-  /* Interactive — neutral buttons */
   --btn-hover-bg:    #e0e0e0;
   --btn-active-bg:   #d0d0d0;
   --btn-disabled-bg: #f5f5f5;
   --btn-disabled-text: #a0a0a0;
 
-  /* Toggles */
   --toggle-active-bg: #dcdcdc;
   --toggle-mixed-bg:  #e6e6e6;
 
-  /* Accent blue */
   --accent:              #5898d0;
   --accent-dark:         #1060b0;
   --accent-btn-bg:       #c4daf4;
@@ -114,13 +113,11 @@
   --accent-btn-hover-bg: #b4ccec;
   --accent-btn-hover-border: #4888c0;
 
-  /* Semantic colours — keep saturated for legibility */
   --color-error:   #bf2c29;
   --color-warning: #a06010;
   --color-ok:      #268040;
-  --color-snap:    #ff4d4f; /* pink/red for canvas snap lines */
+  --color-snap:    #ff4d4f;
 
-  /* Tooltips & Overlays */
   --tooltip-dark-bg: rgba(30, 30, 30, 0.9);
   --tooltip-dark-text: #f0f0f0;
   --tooltip-dark-text-muted: #b0b0b0;
@@ -130,13 +127,11 @@
   --tooltip-warning-border: #e6d38e;
   --tooltip-warning-text: #a06010;
 
-  /* Scrollbars */
   --scrollbar-track: #f0f0f0;
   --scrollbar-thumb: #c6c6c6;
   --scrollbar-thumb-hover: #a8a8a8;
 }
 
-/* Windows desktop polish */
 [data-desktop-os="windows"] {
   --bg-app: rgb(246, 246, 246);
   --bg-header: rgb(246, 246, 246);
@@ -149,10 +144,8 @@
   --accent-btn-hover-border: #a7a7a7;
 }
 
-/* ── Dark mode overrides ────────────────────────────────────────────────────── */
 
 [data-color-scheme="dark"] {
-  /* Surface greys */
   --bg-pane:         #1e1e1e;
   --bg-app:          #2a2a2a;
   --bg-header:       #242424;
@@ -160,28 +153,23 @@
   --bg-canvas-area:  #202020;
   --bg-diagnostics:  #1c1c1c;
 
-  /* Borders */
   --border:          #484848;
   --border-light:    #383838;
   --border-lighter:  #2d2d2d;
 
-  /* Text */
   --text:            #d4d4d4;
   --text-muted:      #a0a0a0;
   --text-faint:      #787878;
   --text-dim:        #565656;
 
-  /* Interactive — neutral buttons */
   --btn-hover-bg:    #383838;
   --btn-active-bg:   #454545;
   --btn-disabled-bg: #252525;
   --btn-disabled-text: #585858;
 
-  /* Toggles */
   --toggle-active-bg: #404040;
   --toggle-mixed-bg:  #363636;
 
-  /* Accent blue (slightly muted for dark) */
   --accent:              #5898d0;
   --accent-dark:         #7ab4e0;
   --accent-btn-bg:       #1e3a5a;
@@ -189,13 +177,11 @@
   --accent-btn-hover-bg: #25496e;
   --accent-btn-hover-border: #4878a8;
 
-  /* Semantic colours */
   --color-error:   #e05555;
   --color-warning: #c07830;
   --color-ok:      #40a060;
   --color-snap:    #ff6b6b;
 
-  /* Tooltips & Overlays */
   --tooltip-dark-bg: rgba(10, 10, 10, 0.95);
   --tooltip-dark-text: #e0e0e0;
   --tooltip-dark-text-muted: #909090;
@@ -205,7 +191,6 @@
   --tooltip-warning-border: #7a6030;
   --tooltip-warning-text: #d0a040;
 
-  /* Scrollbars */
   --scrollbar-track: #1e1e1e;
   --scrollbar-thumb: #505050;
   --scrollbar-thumb-hover: #686868;
@@ -247,7 +232,6 @@ html {
   background: var(--scrollbar-track);
 }
 
-/* ── CodeMirror dark mode chrome ────────────────────────────────────────────── */
 
 [data-color-scheme="dark"] .cm-gutters {
   background-color: #1e1e1e !important;

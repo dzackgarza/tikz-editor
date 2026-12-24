@@ -1,3 +1,5 @@
+import { useSettingsStore } from "../../settings/useSettingsStore";
+import { activeSnapRules } from "../../settings/types";
 import { useEffect, useRef } from "react";
 import type { AdornmentOwnerGeometry } from "tikz-editor/ast/types";
 import {
@@ -8,6 +10,7 @@ import {
   worldBounds,
   worldTransform,
   clientPoint,
+  svgBounds,
   pt,
   px
 } from "tikz-editor/coords/index";
@@ -18,6 +21,8 @@ import { resolvePropertyTarget } from "tikz-editor/edit/property-target";
 import { parseLength } from "tikz-editor/semantic/coords/parse-length";
 import { intersectRayWithPolygon } from "tikz-editor/semantic/nodes/shape-geometry";
 import {
+  pathCommandBoundsInWorld,
+  snapToUnitLattice,
   snapHandlePosition,
   snapSelectionTranslation,
   snapToolPointer,
@@ -45,25 +50,29 @@ import {
   formatTooltipAngleRow,
   formatTooltipGridCountRow,
   formatTooltipLengthRows,
-  formatToolCreateLengthRows,
+  formatToolCreateRows,
   projectResizeDimensionsFromCenter,
   projectResizeDimensionsFromOppositeCorner,
   resolveFrameBasis,
   resolveHandleIdForDrag,
   resolveGridTooltipCounts,
-  resolveToolCreateSize,
   snapPointDeltaToAxisStepMultiples,
-  resolveToolCreateCurrentWorld
+  resolveToolCreateCurrentWorld,
+  constrainTranslationToAxis,
+  nodeAnchorTargetLabel,
+  snapCaught,
+  withSnapTarget
 } from "./interaction-helpers";
 import { resolveHandleDragAction, shouldCommitHandleAnchorOnPointerUp } from "./handle-drag-actions";
 import { resolveEndpointAnchorSnap } from "./endpoint-anchor-snap";
+import { POINT_HOLD_SLOP_PX } from "./point-target";
 import { clientToWorldPoint, distanceSquared, worldToSvgPoint } from "./geometry";
 import { PATH_TOOL_BEND_DRAG_THRESHOLD_PX } from "./path-tool";
 import { resolveAddShapeOriginFromDrag } from "./add-shape-draft";
 import { angleDeg, normalizeSignedDeg, resolveDraggedRotateDeg } from "./rotate-handle";
 import type { ResizeFrame } from "./resize-frames";
 import { resolveScopeAwareMarqueeSelection } from "./scope-overlay";
-import { toolCreateSnapKind } from "../tool-config";
+import { toolCreateConstraintLabel, toolCreateSnapKind } from "../tool-config";
 import type {
   DragState,
   GridResizeSnapConfig
@@ -156,14 +165,22 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       world: WorldPoint,
       currentSvg: { viewBox: SvgViewBox }
     ) {
-      const selection = boundsFromPoints(
-        worldToSvgPoint(drag.startWorld, currentSvg.viewBox),
-        worldToSvgPoint(world, currentSvg.viewBox)
-      );
+      const svgPoints = drag.points.map((point) => worldToSvgPoint(point, currentSvg.viewBox));
+      if (drag.shape === "freehand") svgPoints.push(worldToSvgPoint(world, currentSvg.viewBox));
+      const selection = drag.shape === "freehand"
+        ? svgBounds(
+          pt(Math.min(...svgPoints.map((point) => point.x))),
+          pt(Math.min(...svgPoints.map((point) => point.y))),
+          pt(Math.max(...svgPoints.map((point) => point.x))),
+          pt(Math.max(...svgPoints.map((point) => point.y)))
+        )
+        : boundsFromPoints(worldToSvgPoint(drag.startWorld, currentSvg.viewBox), worldToSvgPoint(world, currentSvg.viewBox));
       const hitIds = resolveScopeAwareMarqueeSelection({
         selectionBounds: selection,
         sourceBoundsById: sourceBoundsSvgRef.current,
-        scopeOverlay
+        scopeOverlay,
+        shape: drag.shape,
+        points: svgPoints
       });
       const nextIds = drag.additive
         ? [...new Set([...drag.baseSelectedIds, ...hitIds])]
@@ -252,7 +269,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
           baselineSource: drag.preEditBaselineSource
         },
         drag.historyMergeKey,
-        drag.latestSource
+        { source: drag.latestSource }
       );
       if (ok.sourceChanged) {
         drag.lastAppliedRotateDeg = nextRotate;
@@ -272,6 +289,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       const drag = dragRef.current;
       if (event.pointerId !== drag?.pointerId) return;
       const ctrlOrMeta = event.ctrlKey || event.metaKey;
+      const constrained = event.shiftKey || activeSnapRules(useSettingsStore.getState().settings.canvas).constrainGeometry;
       const formatPrecision = event.altKey ? "fine" : undefined;
 
       if (drag.kind === "pan") {
@@ -320,13 +338,13 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
               context: drag.snapContext,
               pointer: world,
               kind: snapKind,
-              anchor: drag.startWorld,
               modifiers: { ctrlOrMeta }
             })
-          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[] };
+          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[], target: null };
         let nextRawWorld = snapped.snappedPoint ?? world;
+        let lines = snapped.lines;
         let endpointAnchorOverlay: NodeAnchorOverlayState | null = null;
-        if (drag.toolMode === "addLine" || drag.toolMode === "addArrow") {
+        if ((drag.toolMode === "addLine" || drag.toolMode === "addArrow") && activeSnapRules(useSettingsStore.getState().settings.canvas).snapObjects && !ctrlOrMeta) {
           endpointAnchorOverlay = resolveEndpointAnchorSnap({
             pointerWorld: world,
             zoom: drag.snapContext?.zoom ?? 1,
@@ -336,6 +354,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
           drag.activeEndpointAnchor = endpointAnchorOverlay.snappedAnchor;
           if (endpointAnchorOverlay.snappedAnchor) {
             nextRawWorld = endpointAnchorOverlay.snappedAnchor.world;
+            lines = withSnapTarget(lines, nextRawWorld, nodeAnchorTargetLabel(endpointAnchorOverlay.snappedAnchor));
           }
         } else {
           drag.activeEndpointAnchor = null;
@@ -345,7 +364,8 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
           drag.startWorld,
           drag.rawCurrentWorld,
           drag.toolMode,
-          event.shiftKey
+          constrained,
+          drag.snapContext?.settings.latticeTransform
         );
         if (drag.toolMode === "addGrid" && !ctrlOrMeta) {
           drag.currentWorld = snapPointDeltaToAxisStepMultiples(
@@ -355,14 +375,16 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
             DEFAULT_GRID_TOOL_STEP_PT
           );
         }
+        if (pointChanged(drag.rawCurrentWorld, drag.currentWorld)) {
+          lines = withSnapTarget(lines, drag.currentWorld, constrained ? toolCreateConstraintLabel(drag.toolMode) : "Grid step");
+        }
         setNodeAnchorOverlay(
           endpointAnchorOverlay && endpointAnchorOverlay.visibleAnchors.length > 0
             ? endpointAnchorOverlay
             : null
         );
         setToolDraft({ ...drag });
-        const size = resolveToolCreateSize(drag.toolMode, drag.startWorld, drag.currentWorld);
-        const rows = formatToolCreateLengthRows(drag.toolMode, size);
+        const rows = formatToolCreateRows(drag.toolMode, drag.startWorld, drag.currentWorld, drag.snapContext?.settings.latticeTransform);
         if (drag.toolMode === "addGrid") {
           const counts = resolveGridTooltipCounts(drag.startWorld, drag.currentWorld);
           rows.push(formatTooltipGridCountRow(counts.columns, counts.rows));
@@ -373,8 +395,8 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
           rows
         });
         setToolCursorWorld(drag.currentWorld);
-        setSnapLines(snapped.lines);
-        maybeTriggerSnapFeedback(snapped.lines.length > 0 || endpointAnchorOverlay?.snappedAnchor != null);
+        setSnapLines(lines);
+        maybeTriggerSnapFeedback(snapCaught(snapped.target) || endpointAnchorOverlay?.snappedAnchor != null);
         logSnapDebug({
           phase: "drag-tool-create-move",
           snapshotMatchesSource: snapshotSource === source,
@@ -383,7 +405,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
           rawPoint: world,
           snappedPoint: drag.currentWorld,
           offset: snapped.offset,
-          lines: snapped.lines
+          lines
         });
         return;
       }
@@ -398,13 +420,13 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
               kind: "line-end",
               modifiers: { ctrlOrMeta }
             })
-          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[] };
+          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[], target: null };
         drag.rawCurrentWorld = snapped.snappedPoint ?? world;
         drag.currentWorld = drag.rawCurrentWorld;
         setBezierBendDraft({ ...drag });
         setToolCursorWorld(drag.currentWorld);
         setSnapLines(snapped.lines);
-        maybeTriggerSnapFeedback(snapped.lines.length > 0);
+        maybeTriggerSnapFeedback(snapCaught(snapped.target));
         logSnapDebug({
           phase: "drag-bezier-bend-move",
           snapshotMatchesSource: snapshotSource === source,
@@ -428,7 +450,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
               kind: "line-end",
               modifiers: { ctrlOrMeta }
             })
-          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[] };
+          : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[], target: null };
         drag.rawBendWorld = snapped.snappedPoint ?? world;
         drag.bendWorld = drag.rawBendWorld;
         if (!drag.isBending) {
@@ -438,7 +460,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         setPathSegmentDraft({ ...drag });
         setToolCursorWorld(drag.endWorld);
         setSnapLines(snapped.lines);
-        maybeTriggerSnapFeedback(snapped.lines.length > 0);
+        maybeTriggerSnapFeedback(snapCaught(snapped.target));
         logSnapDebug({
           phase: "drag-tool-path-segment-move",
           snapshotMatchesSource: snapshotSource === source,
@@ -455,20 +477,17 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       if (drag.kind === "tool-freehand") {
         setNodeAnchorOverlay(null);
         setDragTooltip(null);
-        const nextWorldPoints = appendFreehandSamplePoint(world);
+        if (drag.hold && Math.hypot(event.clientX - drag.hold.startClient.x, event.clientY - drag.hold.startClient.y) > POINT_HOLD_SLOP_PX) drag.hold = null;
+        let nextWorldPoints: WorldPoint[] | null = null;
+        const coalesced = event.getCoalescedEvents?.() ?? [];
+        for (const sample of coalesced.length ? coalesced : [event]) {
+          const sampleWorld = clientToWorldPoint(clientPointFromEvent(sample), interactionSvgRef.current, currentSvg.viewBox);
+          if (sampleWorld) nextWorldPoints = appendFreehandSamplePoint(sampleWorld, { event: sample, world: sampleWorld });
+        }
         if (nextWorldPoints) {
           drag.points = nextWorldPoints;
         }
         setToolCursorWorld(world);
-        setSnapLines([]);
-        maybeTriggerSnapFeedback(false);
-        logSnapDebug({
-          phase: "drag-tool-freehand-move",
-          snapshotMatchesSource: snapshotSource === source,
-          dragKind: "tool-freehand",
-          rawPoint: world,
-          lines: []
-        });
         return;
       }
 
@@ -476,8 +495,9 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         setNodeAnchorOverlay(null);
         setDragTooltip(null);
         drag.currentWorld = world;
+        if (drag.shape === "freehand" && distanceSquared(world, drag.points[drag.points.length - 1]) > 0.25) drag.points.push(world);
         setMarqueeDraft({ ...drag });
-        if (distanceSquared(world, drag.startWorld) > 0.25) {
+        if (distanceSquared(world, drag.startWorld) > 0.25 || drag.points.length > 2) {
           commitMarqueeSelection(drag, world, currentSvg);
         }
         setSnapLines([]);
@@ -508,6 +528,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       }
 
       if (drag.kind === "resize") {
+        const resizeWorld = drag.latticeLock && !ctrlOrMeta ? snapToUnitLattice(world, drag.latticeTransform) : world;
         setNodeAnchorOverlay(null);
         setSnapLines([]);
         maybeTriggerSnapFeedback(false);
@@ -517,28 +538,29 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
           ? { width: liveDimensions.width, height: liveDimensions.height }
           : drag.measurementMode === "opposite-corner"
             ? projectResizeDimensionsFromOppositeCorner(
-              world,
+              resizeWorld,
               drag.initialFrame,
               drag.role,
               drag.preserveAspectRatio,
-              drag.preserveAspectDuringResize || event.shiftKey
+              drag.preserveAspectDuringResize || constrained
             )
             : projectResizeDimensionsFromCenter(
-              world,
+              resizeWorld,
               drag.initialFrame,
               drag.preserveAspectRatio,
-              drag.preserveAspectDuringResize || event.shiftKey
+              drag.preserveAspectDuringResize || constrained
             );
         setDragTooltip({
           kind: "resize",
           anchor: clientPointFromEvent(event),
-          rows: formatTooltipLengthRows(dimensions.width, dimensions.height)
+          rows: formatTooltipLengthRows(dimensions.width, dimensions.height, snapshotEditHandles.find((handle) => handle.sourceRef.sourceId === drag.elementId)?.transform)
         });
         logSnapDebug({
           phase: "drag-resize-move",
           snapshotMatchesSource: snapshotSource === source,
           dragKind: "resize",
           rawPoint: world,
+          snappedPoint: resizeWorld,
           lines: []
         });
 
@@ -547,8 +569,8 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
             kind: "resizeElement",
             elementId: drag.elementId,
             role: drag.role,
-            newWorld: world,
-            preserveAspect: event.shiftKey,
+            newWorld: resizeWorld,
+            preserveAspect: constrained && !(drag.latticeLock && !ctrlOrMeta),
             preserveAspectRatio: drag.preserveAspectRatio ?? undefined,
             formatPrecision,
             referenceBounds: resizeFrameWorldBounds(drag.initialFrame),
@@ -567,7 +589,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         drag.lastPointerWorld = world;
         applyRotateDragUpdate(drag, {
           phase: "drag-rotate-move",
-          shiftKey: event.shiftKey,
+          shiftKey: constrained,
           ctrlOrMetaKey: ctrlOrMeta,
           altKey: event.altKey,
           tooltipAnchor: pointerClient,
@@ -579,6 +601,12 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       if (drag.kind === "element") {
         setNodeAnchorOverlay(null);
         setDragTooltip(null);
+        const distanceX = event.clientX - drag.startClient.x;
+        const distanceY = event.clientY - drag.startClient.y;
+        if (distanceX * distanceX + distanceY * distanceY <= 16 &&
+          drag.lastAppliedTotalDelta.x === 0 && drag.lastAppliedTotalDelta.y === 0) {
+          return;
+        }
         if (drag.elementIds.length === 1) {
           const rawWorld = world;
           const dragStartWorld = drag.startWorld;
@@ -802,26 +830,42 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
             return;
           }
         }
-        const rawTotalDelta = makeWorldVector(world.x - drag.startWorld.x, world.y - drag.startWorld.y);
+        const pointerDelta = makeWorldVector(world.x - drag.startWorld.x, world.y - drag.startWorld.y);
+        const rawTotalDelta = constrained ? constrainTranslationToAxis(pointerDelta, pointerDelta) : pointerDelta;
+        const latticeHandle = drag.base.editHandles.find((handle) => drag.elementIds.includes(handle.sourceRef.sourceId));
+        const latticeAnchor = latticeHandle?.world;
         const snapped = drag.snapContext && drag.initialSelection
           ? snapSelectionTranslation({
               context: drag.snapContext,
               selection: drag.initialSelection,
               rawDelta: makeWorldPoint(rawTotalDelta.x, rawTotalDelta.y),
+              latticeAnchor,
+              latticeTransform: latticeHandle?.transform,
               modifiers: { ctrlOrMeta }
             })
           : {
               snappedDelta: makeWorldPoint(rawTotalDelta.x, rawTotalDelta.y),
               offset: undefined,
-              lines: [] as SnapLine[]
+              lines: [] as SnapLine[],
+              target: null
             };
-        const totalDelta = snapped.snappedDelta
+        const snappedDelta = snapped.snappedDelta
           ? makeWorldVector(snapped.snappedDelta.x, snapped.snappedDelta.y)
           : rawTotalDelta;
-        const actualTotalDelta = drag.lastAppliedTotalDelta;
-        const incremental = makeWorldVector(totalDelta.x - actualTotalDelta.x, totalDelta.y - actualTotalDelta.y);
-        setSnapLines(snapped.lines);
-        maybeTriggerSnapFeedback(snapped.lines.length > 0);
+        const totalDelta = constrained ? constrainTranslationToAxis(pointerDelta, snappedDelta) : snappedDelta;
+        const lines =
+          drag.initialSelection && constrained && pointChanged(makeWorldPoint(totalDelta.x, totalDelta.y), makeWorldPoint(pointerDelta.x, pointerDelta.y))
+            ? withSnapTarget(
+                snapped.lines,
+                makeWorldPoint(
+                  (drag.initialSelection.bounds.minX + drag.initialSelection.bounds.maxX) / 2 + totalDelta.x,
+                  (drag.initialSelection.bounds.minY + drag.initialSelection.bounds.maxY) / 2 + totalDelta.y
+                ),
+                "Axis"
+              )
+            : snapped.lines;
+        setSnapLines(lines);
+        maybeTriggerSnapFeedback(snapCaught(snapped.target));
         logSnapDebug({
           phase: "drag-element-move",
           snapshotMatchesSource: true,
@@ -830,25 +874,24 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
           rawDelta: makeWorldPoint(rawTotalDelta.x, rawTotalDelta.y),
           snappedDelta: makeWorldPoint(totalDelta.x, totalDelta.y),
           offset: snapped.offset,
-          lines: snapped.lines
+          lines
         });
 
-        if (Math.abs(incremental.x) < 1e-6 && Math.abs(incremental.y) < 1e-6) {
+        if (!pointChanged(makeWorldPoint(totalDelta.x, totalDelta.y), makeWorldPoint(drag.lastAppliedTotalDelta.x, drag.lastAppliedTotalDelta.y))) {
           return;
         }
 
-        const result = applyActionWithFeedback(
+        applyActionWithFeedback(
           {
             kind: "moveElements",
             elementIds: drag.elementIds,
-            delta: makeWorldPoint(incremental.x, incremental.y),
+            delta: makeWorldPoint(totalDelta.x, totalDelta.y),
             formatPrecision
           },
-          drag.historyMergeKey
+          drag.historyMergeKey,
+          drag.base
         );
-        if (result.sourceChanged) {
-          drag.lastAppliedTotalDelta = totalDelta;
-        }
+        drag.lastAppliedTotalDelta = totalDelta;
         return;
       }
 
@@ -866,13 +909,15 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         ? snapHandlePosition({
             context: drag.snapContext,
             point: world,
+            latticeTransform: snapshotEditHandles.find((handle) => handle.id === resolvedHandleId)?.transform,
             sourceId: drag.sourceId,
             modifiers: { ctrlOrMeta }
           })
-        : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[] };
+        : { snappedPoint: world, offset: undefined, lines: [] as SnapLine[], target: null };
       let nextWorld = snapped.snappedPoint ?? world;
+      let lines = snapped.lines;
       let endpointAnchorOverlay: NodeAnchorOverlayState | null = null;
-      if (drag.handleKind === "path-point") {
+      if (drag.handleKind === "path-point" && activeSnapRules(useSettingsStore.getState().settings.canvas).snapObjects && !ctrlOrMeta) {
         endpointAnchorOverlay = resolveEndpointAnchorSnap({
           pointerWorld: world,
           zoom: drag.snapContext?.zoom ?? 1,
@@ -882,6 +927,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         drag.activeEndpointAnchor = endpointAnchorOverlay.snappedAnchor;
         if (endpointAnchorOverlay.snappedAnchor) {
           nextWorld = endpointAnchorOverlay.snappedAnchor.world;
+          lines = withSnapTarget(lines, nextWorld, nodeAnchorTargetLabel(endpointAnchorOverlay.snappedAnchor));
         }
       } else {
         drag.activeEndpointAnchor = null;
@@ -890,14 +936,12 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       if (drag.gridResizeSnap && !ctrlOrMeta) {
         nextWorld = snapGridResizeWorldPoint(nextWorld, drag.gridResizeSnap);
       }
+      const gridResized = pointChanged(beforeGridResizeWorld, nextWorld);
+      if (gridResized) lines = withSnapTarget(lines, nextWorld, "Grid step");
       setNodeAnchorOverlay(endpointAnchorOverlay && endpointAnchorOverlay.visibleAnchors.length > 0 ? endpointAnchorOverlay : null);
       setDragTooltip(null);
-      setSnapLines(snapped.lines);
-      maybeTriggerSnapFeedback(
-        snapped.lines.length > 0 ||
-          endpointAnchorOverlay?.snappedAnchor != null ||
-          pointChanged(beforeGridResizeWorld, nextWorld)
-      );
+      setSnapLines(lines);
+      maybeTriggerSnapFeedback(snapCaught(snapped.target) || endpointAnchorOverlay?.snappedAnchor != null || gridResized);
       logSnapDebug({
         phase: "drag-handle-move",
         snapshotMatchesSource: true,
@@ -928,6 +972,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       resetSnapFeedbackState();
       suppressNextBackgroundClickRef.current = true;
       const ctrlOrMeta = event.ctrlKey || event.metaKey;
+      const constrained = event.shiftKey || activeSnapRules(useSettingsStore.getState().settings.canvas).constrainGeometry;
 
       const currentSvg = svgResultRef.current;
       const world =
@@ -940,7 +985,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         setDragTooltip(null);
         const finalWorld = world ?? drag.currentWorld;
         const deltaSq = distanceSquared(finalWorld, drag.startWorld);
-        const isClickOnly = deltaSq <= 0.25;
+        const isClickOnly = deltaSq <= 0.25 && drag.points.length <= 2;
 
         if (isClickOnly) {
           if (!drag.additive) {
@@ -979,16 +1024,16 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
               context: drag.snapContext,
               pointer: finalWorldPointerWorld,
               kind: snapKind,
-              anchor: drag.startWorld,
               modifiers: { ctrlOrMeta }
             })
-          : { snappedPoint: finalWorldPointerWorld, lines: [] as SnapLine[] };
+          : { snappedPoint: finalWorldPointerWorld, lines: [] as SnapLine[], target: null };
         const snappedWorld = snapped.snappedPoint ?? finalWorldPointerWorld;
         let finalWorld = resolveToolCreateCurrentWorld(
           drag.startWorld,
           snappedWorld,
           drag.toolMode,
-          event.shiftKey
+          constrained,
+          drag.snapContext?.settings.latticeTransform
         );
         if (drag.toolMode === "addGrid" && !ctrlOrMeta) {
           finalWorld = snapPointDeltaToAxisStepMultiples(
@@ -998,10 +1043,14 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
             DEFAULT_GRID_TOOL_STEP_PT
           );
         }
-        if (finalEndpointAnchor && (drag.toolMode === "addLine" || drag.toolMode === "addArrow")) {
+        let lines = snapped.lines;
+        if (finalEndpointAnchor && !constrained && !ctrlOrMeta && (drag.toolMode === "addLine" || drag.toolMode === "addArrow")) {
           finalWorld = finalEndpointAnchor.world;
+          lines = withSnapTarget(lines, finalWorld, nodeAnchorTargetLabel(finalEndpointAnchor));
+        } else if (pointChanged(snappedWorld, finalWorld)) {
+          lines = withSnapTarget(lines, finalWorld, constrained ? toolCreateConstraintLabel(drag.toolMode) : "Grid step");
         }
-        setSnapLines(snapped.lines);
+        setSnapLines(lines);
         setToolCursorWorld(finalWorld);
 
         if (drag.toolMode === "addBezier") {
@@ -1020,7 +1069,8 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         const rawTemplate = createTemplateForToolDrag(drag.toolMode, drag.startWorld, finalWorld, {
           selectedAddShape,
           strokeColor: creationStrokeColor,
-          fillColor: creationFillColor
+          fillColor: creationFillColor,
+          lattice: drag.snapContext?.settings.latticeLock && !ctrlOrMeta ? { transform: drag.snapContext.settings.latticeTransform } : null
         });
         const template =
           rawTemplate.kind === "line"
@@ -1064,7 +1114,6 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         }
 
         if (ok.sourceChanged) {
-          dispatch({ type: "SET_TOOL_MODE", mode: "select" });
           setToolCursorWorld(null);
         }
         setToolDraft(null);
@@ -1093,7 +1142,8 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
 
         queueSelectionForAddedElement(makeWorldPoint((drag.startWorld.x + drag.endWorld.x) / 2, (drag.startWorld.y + drag.endWorld.y) / 2));
         const template = createBezierTemplateFromBend(drag.startWorld, drag.endWorld, finalBend, {
-          strokeColor: creationStrokeColor
+          strokeColor: creationStrokeColor,
+          lattice: drag.snapContext?.settings.latticeLock && !ctrlOrMeta ? { transform: drag.snapContext.settings.latticeTransform } : null
         });
         const ok = applyActionWithFeedback({
           kind: "addElement",
@@ -1105,7 +1155,6 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         }
 
         if (ok.sourceChanged) {
-          dispatch({ type: "SET_TOOL_MODE", mode: "select" });
           setToolCursorWorld(null);
         }
         setPendingBezier(null);
@@ -1143,7 +1192,9 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
               }
             : undefined,
           bendWorld: finalBend,
-          asBezier
+          asBezier,
+          latticeLock: drag.snapContext?.settings.latticeLock && !ctrlOrMeta,
+          latticeTransform: drag.snapContext?.settings.latticeTransform
         });
         setPathSegmentDraft(null);
         setToolCursorWorld(drag.endWorld);
@@ -1157,13 +1208,10 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
         setDragTooltip(null);
         let nextWorldPoints: WorldPoint[] | null = null;
         if (world) {
-          nextWorldPoints = appendFreehandSamplePoint(world);
-          if (nextWorldPoints) {
-            drag.points = nextWorldPoints;
-          }
+          nextWorldPoints = appendFreehandSamplePoint(world, { event, world });
+          if (nextWorldPoints) drag.points = nextWorldPoints;
           setToolCursorWorld(world);
         }
-        setSnapLines([]);
         finalizeFreehandDraft(nextWorldPoints ?? undefined);
         return;
       }
@@ -1225,7 +1273,7 @@ export function useCanvasDragController(params: UseCanvasDragControllerParams) {
       event.preventDefault();
       applyRotateDragUpdate(drag, {
         phase: "drag-rotate-modifier",
-        shiftKey: event.shiftKey,
+        shiftKey: event.shiftKey || activeSnapRules(useSettingsStore.getState().settings.canvas).constrainGeometry,
         ctrlOrMetaKey: event.ctrlKey || event.metaKey,
         altKey,
         tooltipAnchor: drag.lastPointerClient,
@@ -1919,7 +1967,7 @@ function normalizeDirectionKey(value: string): string {
 
 function elementBoundsInWorld(element: SceneElement): WorldBounds | null {
   if (element.kind === "Path") {
-    const bounds = pathBoundsInWorld(element);
+    const bounds = pathCommandBoundsInWorld(element.commands);
     return bounds ? applyTransformToBounds(bounds, element.transform) : null;
   }
   if (element.kind === "Circle") {
@@ -1949,46 +1997,6 @@ function elementBoundsInWorld(element: SceneElement): WorldBounds | null {
     ),
     element.transform
   );
-}
-
-function pathBoundsInWorld(path: Extract<SceneElement, { kind: "Path" }>): WorldBounds | null {
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  let previous: WorldPoint | null = null;
-
-  const includeWorldPoint = (point: WorldPoint) => {
-    minX = Math.min(minX, point.x);
-    minY = Math.min(minY, point.y);
-    maxX = Math.max(maxX, point.x);
-    maxY = Math.max(maxY, point.y);
-  };
-
-  for (const command of path.commands) {
-    if (command.kind === "Z") continue;
-    if (command.kind === "C") {
-      includeWorldPoint(command.c1);
-      includeWorldPoint(command.c2);
-    }
-    if (command.kind === "A") {
-      if (previous) {
-        includeWorldPoint(makeWorldPoint(previous.x - command.rx, previous.y - command.ry));
-        includeWorldPoint(makeWorldPoint(previous.x + command.rx, previous.y + command.ry));
-      }
-      includeWorldPoint(makeWorldPoint(command.to.x - command.rx, command.to.y - command.ry));
-      includeWorldPoint(makeWorldPoint(command.to.x + command.rx, command.to.y + command.ry));
-      previous = command.to;
-      continue;
-    }
-    includeWorldPoint(command.to);
-    previous = command.to;
-  }
-
-  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
-    return null;
-  }
-  return worldBounds(pt(minX), pt(minY), pt(maxX), pt(maxY));
 }
 
 function computeRotatedRectLikeEllipseBounds(cx: number, cy: number, rx: number, ry: number, rotation: number): WorldBounds {

@@ -1,8 +1,9 @@
 import { PT_PER_CM } from "tikz-editor/edit/format";
+import { pickGridStepPt } from "tikz-editor/edit/snapping";
 import { GRID_MINOR_TARGET_PX } from "tikz-editor/edit/snapping/types";
 import type { SvgViewBox } from "tikz-editor/svg/types";
-import { svgPoint, viewportPoint, pt, px } from "tikz-editor/coords/index";
-import type { CanvasTransform } from "../../store/types";
+import { svgPoint, viewportPoint, worldPoint, pt, px } from "tikz-editor/coords/index";
+import type { CanvasTransform, CanvasView } from "../../store/types";
 import {
   clientToSvg as typedClientToSvg,
   clientToWorld as typedClientToWorld,
@@ -15,6 +16,7 @@ import type { ClientPoint, SvgPoint, TextRectLocalPoint, ViewportPoint, WorldPoi
 import type { WorldVector } from "tikz-editor/coords/index";
 
 export type RulerTick = {
+  worldValue: number;
   viewportPos: number;
   major: boolean;
   label?: string;
@@ -71,13 +73,41 @@ export function buildTicks(
   for (const worldValue of values) {
     const major = isMultipleOfStep(worldValue, majorStep);
     ticks.push({
+      worldValue,
       viewportPos: mapWorldToViewport(worldValue),
-      major,
-      label: major ? formatCm(worldValue / PT_PER_CM) : undefined
+      major
     });
   }
 
   return ticks;
+}
+
+const RULER_SCALE = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
+const RULER_SUBDIVIDE = [1, 5, 10, 50, 100];
+
+export function buildRulerTicks(
+  worldMinPt: number,
+  worldMaxPt: number,
+  scale: number,
+  labelFontPx: number,
+  mapWorldToViewport: (value: number) => number
+): RulerTick[] {
+  const spanCm = Math.abs(worldMaxPt - worldMinPt) / PT_PER_CM || 1;
+  const digits = String(Math.ceil(spanCm)).length + 1;
+  const minimum = digits * Math.trunc(labelFontPx * 0.75) * 2;
+  const pxPerCm = scale * PT_PER_CM;
+
+  let scaleIndex = 0;
+  while (scaleIndex < RULER_SCALE.length - 1 && !(RULER_SCALE[scaleIndex] * pxPerCm > minimum)) scaleIndex++;
+  const majorPx = RULER_SCALE[scaleIndex] * pxPerCm;
+  let divideIndex = 0;
+  while (divideIndex < RULER_SUBDIVIDE.length - 1 && !(majorPx < 5 * RULER_SUBDIVIDE[divideIndex + 1])) divideIndex++;
+
+  const labelStepPt = RULER_SCALE[scaleIndex] * PT_PER_CM;
+  const tickStepPt = labelStepPt / RULER_SUBDIVIDE[divideIndex];
+  return buildTicks(worldMinPt, worldMaxPt, tickStepPt, labelStepPt, mapWorldToViewport).map((tick) =>
+    tick.major ? { ...tick, label: String(Math.round(tick.worldValue / PT_PER_CM)) } : tick
+  );
 }
 
 export function buildValueSequence(min: number, max: number, step: number, maxCount: number): number[] {
@@ -190,6 +220,28 @@ export function viewportToWorldPoint(
   return typedSvgToWorld(viewportToSvgPoint(point, transform, viewBox), viewBox);
 }
 
+export function canvasViewOf(
+  transform: CanvasTransform,
+  viewBox: SvgViewBox,
+  size: { width: number; height: number }
+): CanvasView {
+  const center = viewportToWorldPoint(viewportPoint(px(size.width / 2), px(size.height / 2)), transform, viewBox);
+  return { scale: transform.scale, centerX: center.x, centerY: center.y };
+}
+
+export function transformShowing(
+  view: CanvasView,
+  viewBox: SvgViewBox,
+  size: { width: number; height: number }
+): CanvasTransform {
+  const center = worldToSvgPoint(worldPoint(pt(view.centerX), pt(view.centerY)), viewBox);
+  return {
+    translateX: size.width / 2 - (center.x - viewBox.x) * view.scale,
+    translateY: size.height / 2 - (center.y - viewBox.y) * view.scale,
+    scale: view.scale
+  };
+}
+
 export function toViewportXFromWorld(worldX: number, viewBox: SvgViewBox, transform: CanvasTransform): number {
   return svgToViewport(svgPoint(pt(worldX), pt(viewBox.y)), transform, viewBox).x;
 }
@@ -210,20 +262,8 @@ export function svgToWorldPoint(point: SvgPoint, viewBox: Pick<SvgViewBox, "y" |
   return typedSvgToWorld(point, viewBox as SvgViewBox);
 }
 
-export function pickStepPt(scale: number, targetPixels: number): number {
-  const cmSteps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50];
-  const minStepPt = targetPixels / Math.max(scale, 1e-6);
-
-  for (const cmStep of cmSteps) {
-    const pt = cmStep * PT_PER_CM;
-    if (pt >= minStepPt) return pt;
-  }
-
-  return cmSteps[cmSteps.length - 1] * PT_PER_CM;
-}
-
 export function resolveOverlayGridSteps(scale: number, minorTargetPx: number = GRID_MINOR_TARGET_PX): OverlayGridSteps {
-  const minorStep = pickStepPt(scale, minorTargetPx);
+  const minorStep = pickGridStepPt(scale, minorTargetPx);
   return {
     minorStep,
     majorStep: minorStep * OVERLAY_MAJOR_STEP_MULTIPLE
@@ -234,21 +274,6 @@ export function isMultipleOfStep(value: number, step: number): boolean {
   if (!(step > 0)) return false;
   const q = value / step;
   return Math.abs(q - Math.round(q)) < 1e-4;
-}
-
-function formatCm(valueCm: number): string {
-  if (Math.abs(valueCm) < 1e-8) return "0";
-
-  const rounded2 = Math.round(valueCm * 100) / 100;
-  if (Math.abs(rounded2 - Math.round(rounded2)) < 1e-8) {
-    return String(Math.round(rounded2));
-  }
-
-  if (Math.abs(rounded2 * 10 - Math.round(rounded2 * 10)) < 1e-8) {
-    return rounded2.toFixed(1);
-  }
-
-  return rounded2.toFixed(2);
 }
 
 export function clamp(value: number, min: number, max: number): number {
@@ -290,4 +315,28 @@ export function distanceSquared(a: WorldPoint, b: WorldPoint): number {
   const dx = a.x - b.x;
   const dy = a.y - b.y;
   return dx * dx + dy * dy;
+}
+
+type PlanePoint = { x: number; y: number };
+
+export function circleOnDiameter(a: PlanePoint, b: PlanePoint): { center: PlanePoint; radius: number } {
+  return { center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, radius: Math.hypot(b.x - a.x, b.y - a.y) / 2 };
+}
+
+export function circleThroughThree(a: PlanePoint, b: PlanePoint, c: PlanePoint): { center: PlanePoint; radius: number } | null {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const ex = c.x - a.x, ey = c.y - a.y;
+  const determinant = 2 * (dx * ey - dy * ex);
+  if (Math.abs(determinant) < 1e-10 * Math.max(1, dx * dx + dy * dy, ex * ex + ey * ey)) return null;
+  const d2 = dx * dx + dy * dy, e2 = ex * ex + ey * ey;
+  const center = { x: a.x + (ey * d2 - dy * e2) / determinant, y: a.y + (dx * e2 - ex * d2) / determinant };
+  return { center, radius: Math.hypot(center.x - a.x, center.y - a.y) };
+}
+
+export function arcThroughThree(center: PlanePoint, start: PlanePoint, via: PlanePoint, end: PlanePoint): { startAngle: number; sweep: number } {
+  const angleOf = (point: PlanePoint) => Math.atan2(point.y - center.y, point.x - center.x) * 180 / Math.PI;
+  const turn = (degrees: number) => ((degrees % 360) + 360) % 360;
+  const startAngle = angleOf(start);
+  const counterclockwise = turn(angleOf(end) - startAngle);
+  return { startAngle, sweep: turn(angleOf(via) - startAngle) < counterclockwise ? counterclockwise : counterclockwise - 360 };
 }

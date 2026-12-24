@@ -22,7 +22,7 @@ export type UseCanvasTextEditingEffectsArgs = {
   resolveEditableTextTargetById: (sourceId: string, sceneTextId?: string) => EditableTextTarget | null;
   resolveRenderedMathTextElement: (target: EditableTextTarget) => SVGSVGElement | null;
   viewportRef: RefObject<HTMLDivElement | null>;
-  pendingAdornmentTextEditTargetId: string | null;
+  pendingTextEditTargetId: string | null;
   snapshot: CanvasSnapshot;
   source: string;
   sourceRevision: number;
@@ -32,7 +32,7 @@ export type UseCanvasTextEditingEffectsArgs = {
     selectionEnd: number,
     historyMergeKey?: string
   ) => void;
-  setPendingAdornmentTextEditTargetId: StateSetter<string | null>;
+  setPendingTextEditTargetId: StateSetter<string | null>;
   canvasTransform: CanvasTransform;
   svgResult: CanvasSnapshot["svg"];
 };
@@ -237,18 +237,18 @@ export function useCanvasTextEditingEffects(args: UseCanvasTextEditingEffectsArg
     resolveEditableTextTargetById,
     resolveRenderedMathTextElement,
     viewportRef,
-    pendingAdornmentTextEditTargetId,
+    pendingTextEditTargetId,
     snapshot,
     source,
     sourceRevision,
     startTextEditingSession,
-    setPendingAdornmentTextEditTargetId,
+    setPendingTextEditTargetId,
     canvasTransform,
     svgResult
   } = args;
 
   useEffect(() => {
-    if (toolMode === "select" || !textEditingSession) {
+    if (toolMode === "select" || toolMode === "addNode" || !textEditingSession) {
       return;
     }
     dispatchCanvasTextEditAction({ type: "session_close" });
@@ -484,23 +484,23 @@ export function useCanvasTextEditingEffects(args: UseCanvasTextEditingEffectsArg
   ]);
 
   useEffect(() => {
-    if (!pendingAdornmentTextEditTargetId) {
+    if (!pendingTextEditTargetId) {
       return;
     }
-    if (snapshot.source !== source || !selectedElementIds.has(pendingAdornmentTextEditTargetId)) {
+    if (snapshot.source !== source || !selectedElementIds.has(pendingTextEditTargetId)) {
       return;
     }
-    const target = resolveEditableTextTargetById(pendingAdornmentTextEditTargetId);
+    const target = resolveEditableTextTargetById(pendingTextEditTargetId);
     if (!target) {
       return;
     }
     startTextEditingSession(target, 0, target.text.length);
-    setPendingAdornmentTextEditTargetId(null);
+    setPendingTextEditTargetId(null);
   }, [
-    pendingAdornmentTextEditTargetId,
+    pendingTextEditTargetId,
     resolveEditableTextTargetById,
     selectedElementIds,
-    setPendingAdornmentTextEditTargetId,
+    setPendingTextEditTargetId,
     snapshot.source,
     source,
     startTextEditingSession

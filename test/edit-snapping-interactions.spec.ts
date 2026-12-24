@@ -33,7 +33,8 @@ function selection(minX: number, minY: number, maxX: number, maxY: number) {
   const bounds = wb(minX, minY, maxX, maxY);
   return {
     bounds,
-    snapPoints: selectionSnapPointsFromBounds(bounds)
+    snapPoints: selectionSnapPointsFromBounds(bounds),
+    featurePoints: []
   };
 }
 
@@ -44,11 +45,9 @@ describe("snapping interaction wrappers", () => {
       sceneElements: scene,
       selectedSourceIds: ["moving"],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
-    // Moved selection [23,33] sits 2pt from aligning both corners and center
-    // with the circle's bounds [25,35] (like-with-like role matching).
     const result = snapSelectionTranslation({
       context,
       selection: selection(15, 15, 25, 25),
@@ -65,7 +64,7 @@ describe("snapping interaction wrappers", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const result = snapHandlePosition({
@@ -84,7 +83,7 @@ describe("snapping interaction wrappers", () => {
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const result = snapToolPointer({
@@ -98,25 +97,23 @@ describe("snapping interaction wrappers", () => {
   });
 
   it("snaps rectangle and circle creation drag pointers", () => {
-    const scene = [makeCircle("ref", 20, 5, 5)]; // bounds corner around (15,0) and (25,10)
+    const scene = [makeCircle("ref", 20, 5, 5)];
     const context = buildSnapContext({
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false } }
+      settings: {}
     });
 
     const rect = snapToolPointer({
       context,
-      pointer: wp(14, 9),
-      kind: "rect-corner",
-      anchor: wp(0, 0)
+      pointer: wp(14, 11.5),
+      kind: "rect-corner"
     });
     const circle = snapToolPointer({
       context,
-      pointer: wp(14, 9),
-      kind: "circle-edge",
-      anchor: wp(0, 0)
+      pointer: wp(14, 11.5),
+      kind: "circle-edge"
     });
 
     expect(rect.snappedPoint?.x).toBeCloseTo(15, 6);
@@ -125,45 +122,42 @@ describe("snapping interaction wrappers", () => {
     expect(circle.snappedPoint?.y).toBeCloseTo(10, 6);
   });
 
-  it("snaps anchored shape pointer even when anchor is already aligned", () => {
+  it("aligns a shape pointer with an edge and draws the alignment guide", () => {
     const scene = [makeCircle("ref", 0, 0, 5)];
     const context = buildSnapContext({
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const rect = snapToolPointer({
       context,
-      pointer: wp(4.2, -1.6),
-      kind: "rect-corner",
-      anchor: wp(0, 0)
+      pointer: wp(4.2, -9),
+      kind: "rect-corner"
     });
 
     expect(rect.snappedPoint?.x).toBeCloseTo(5, 6);
     expect(rect.lines.some((line) => line.type === "points" && line.axis === "x")).toBe(true);
   });
 
-  it("snaps line endpoint pointers", () => {
+  it("lands a line endpoint pointer on the nearest object centre", () => {
     const scene = [makeCircle("ref", 40, 10, 5)];
     const context = buildSnapContext({
       sceneElements: scene,
       selectedSourceIds: [],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const result = snapToolPointer({
       context,
       pointer: wp(44.2, 9.6),
-      kind: "line-end",
-      anchor: wp(0, 0)
+      kind: "line-end"
     });
 
-    expect(result.snappedPoint?.x).toBeCloseTo(45, 6);
-    expect(result.snappedPoint?.y).toBeCloseTo(10, 6);
-    expect(result.lines.length).toBeGreaterThan(0);
+    expect(result.snappedPoint).toEqual(wp(40, 10));
+    expect(result.target).toMatchObject({ kind: "center" });
   });
 
   it("does not suggest handle snap targets from itself when no other references exist", () => {
@@ -172,7 +166,7 @@ describe("snapping interaction wrappers", () => {
       sceneElements: scene,
       selectedSourceIds: ["self"],
       zoom: 1,
-      settings: { grid: { enabled: false }, gaps: { enabled: false } }
+      settings: { gaps: { enabled: false } }
     });
 
     const result = snapHandlePosition({

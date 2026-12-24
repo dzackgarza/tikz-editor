@@ -1,8 +1,11 @@
 import { buildVisibleGaps } from "./gap-snaps.js";
 import {
   boundsIntersect,
+  collectSegmentIntersections,
+  collectSourceFeaturePoints,
   collectSourceReferenceBounds,
   collectSourceSnapPoints,
+  collectSourceStraightSegments,
   expandBounds
 } from "./geometry.js";
 import {
@@ -13,22 +16,24 @@ import {
   type SnapSettings,
   type SnapSettingsPatch
 } from "./types.js";
+import type { WorldBounds, WorldPoint } from "../../coords/points.js";
 
 export function resolveSnapSettings(patch?: SnapSettingsPatch, base: SnapSettings = DEFAULT_SNAP_SETTINGS): SnapSettings {
   if (!patch) {
     return {
       ...base,
-      grid: { ...base.grid },
+      objects: { ...base.objects },
       points: { ...base.points },
       gaps: { ...base.gaps }
     };
   }
 
   return {
+    latticeLock: patch.latticeLock ?? base.latticeLock,
+    latticeTransform: patch.latticeTransform ?? base.latticeTransform,
     thresholdPx: patch.thresholdPx ?? base.thresholdPx,
-    grid: {
-      enabled: patch.grid?.enabled ?? base.grid.enabled,
-      minorTargetPx: patch.grid?.minorTargetPx ?? base.grid.minorTargetPx
+    objects: {
+      enabled: patch.objects?.enabled ?? base.objects.enabled
     },
     points: {
       enabled: patch.points?.enabled ?? base.points.enabled
@@ -66,6 +71,12 @@ export function buildSnapContext(input: BuildSnapContextInput): SnapContext {
   }
 
   const referencePoints = collectSourceSnapPoints(referenceBounds);
+  const unselected = input.sceneElements.filter((element) => !selectedSet.has(element.sourceRef.sourceId.trim()));
+  const inViewport = (point: WorldPoint) => viewportFilter === null || pointInBounds(point, viewportFilter);
+  const featurePoints = [
+    ...collectSourceFeaturePoints(unselected),
+    ...collectSegmentIntersections(collectSourceStraightSegments(unselected))
+  ].filter(inViewport);
   const visibleGaps = settings.gaps.enabled
     ? buildVisibleGaps(referenceBounds, settings.gaps.maxPairsPerAxis)
     : { horizontal: [], vertical: [] };
@@ -80,10 +91,15 @@ export function buildSnapContext(input: BuildSnapContextInput): SnapContext {
     selectedSourceIds: [...input.selectedSourceIds],
     guides,
     referencePoints,
+    featurePoints,
     referenceBounds,
     visibleGaps,
     settings
   };
+}
+
+function pointInBounds(point: WorldPoint, bounds: WorldBounds): boolean {
+  return point.x >= bounds.minX && point.x <= bounds.maxX && point.y >= bounds.minY && point.y <= bounds.maxY;
 }
 
 function normalizeGuideValues(values: readonly number[] | undefined): number[] {

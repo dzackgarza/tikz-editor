@@ -1,4 +1,3 @@
-/** @vitest-environment jsdom */
 
 import React, { createRef } from "react";
 import { act } from "react";
@@ -16,6 +15,13 @@ describe("CanvasContextMenu", () => {
 
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    if (typeof window.ResizeObserver !== "function") {
+      window.ResizeObserver = class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      };
+    }
     host = document.createElement("div");
     Object.defineProperty(host, "clientWidth", { configurable: true, value: 800 });
     Object.defineProperty(host, "clientHeight", { configurable: true, value: 600 });

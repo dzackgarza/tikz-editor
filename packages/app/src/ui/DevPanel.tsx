@@ -18,7 +18,6 @@ type DiagnosticRow = Diagnostic & {
 const PANEL_TITLE_ID = "developer-panel-title";
 const PANEL_INITIAL_WIDTH = 940;
 const PANEL_INITIAL_HEIGHT = 680;
-const MAX_LIST_ROWS = 80;
 
 export function DevPanel() {
   const showDevPanel = useEditorStore((s) => s.showDevPanel);
@@ -31,8 +30,7 @@ export function DevPanel() {
   const lastEditChangedSourceIds = useEditorStore((s) => s.lastEditChangedSourceIds);
   const lastEditPatches = useEditorStore((s) => s.lastEditPatches);
   const lastEditWarningMessage = useEditorStore((s) => s.lastEditWarningMessage);
-  const history = useEditorStore((s) => s.history);
-  const historyIndex = useEditorStore((s) => s.historyIndex);
+  const currentHistoryEntry = useEditorStore((s) => s.lastStep);
   const toolMode = useEditorStore((s) => s.toolMode);
   const developerLogs = useEditorStore((s) => s.developerLogs);
   const snapDebug = useEditorStore((s) => s.snapDebug);
@@ -58,7 +56,6 @@ export function DevPanel() {
     () => summarizeDependencies(snapshot.semanticResult?.dependencies ?? null),
     [snapshot.semanticResult?.dependencies]
   );
-  const currentHistoryEntry = historyIndex >= 0 ? history[historyIndex] : null;
 
   if (!showDevPanel) return null;
 
@@ -267,7 +264,7 @@ function SelectionTab({
           <EmptyState text="No scene elements selected." />
         ) : (
           <div className={css.itemList}>
-            {selectedElements.slice(0, MAX_LIST_ROWS).map((element) => (
+            {selectedElements.map((element) => (
               <article key={element.runtimeId} className={css.item}>
                 <div className={css.itemHeader}>
                   <span className={css.itemTitle}>{element.kind}</span>
@@ -314,7 +311,7 @@ function EditingTab({
   selectedHandles
 }: {
   activeHandleId: string | null;
-  currentHistoryEntry: ReturnType<typeof useEditorStore.getState>["history"][number] | null;
+  currentHistoryEntry: ReturnType<typeof useEditorStore.getState>["lastStep"];
   handleCount: number;
   lastEditChangedSourceIds: readonly string[] | null;
   lastEditPatches: ReadonlyArray<{ oldSpan: { from: number; to: number }; newSpan: { from: number; to: number }; replacement: string }> | null;
@@ -354,7 +351,7 @@ function EditingTab({
                   <tr key={`${patch.oldSpan.from}-${patch.oldSpan.to}-${index}`}>
                     <td><code>{patch.oldSpan.from}:{patch.oldSpan.to}</code></td>
                     <td><code>{patch.newSpan.from}:{patch.newSpan.to}</code></td>
-                    <td><code>{truncate(patch.replacement.replace(/\n/g, "\\n"), 80)}</code></td>
+                    <td><code>{patch.replacement.replace(/\n/g, "\\n")}</code></td>
                   </tr>
                 ))}
               </tbody>
@@ -406,7 +403,7 @@ function LogsTab({
   snapshot: ReturnType<typeof useEditorStore.getState>["snapshot"];
 }) {
   const syntheticLogs = buildSyntheticLogs({ lastEditWarningMessage, snapshot });
-  const logs = [...syntheticLogs, ...developerLogs].slice(0, MAX_LIST_ROWS);
+  const logs = [...syntheticLogs, ...developerLogs];
   return (
     <div className={css.stack}>
       <Section title="Event Log">
@@ -501,7 +498,7 @@ function DependenciesTab({
           <EmptyState text="No named geometry resources recorded." />
         ) : (
           <div className={css.itemList}>
-            {resources.slice(0, MAX_LIST_ROWS).map((node) => (
+            {resources.map((node) => (
               <div key={node.id} className={css.compactRow}>
                 <code>{node.kind === "resource" ? node.resourceKind : node.id}</code>
                 <span>{node.kind === "resource" ? node.resourceKey : ""}</span>
@@ -519,7 +516,7 @@ function DependenciesTab({
           ]}
         />
         {unresolvedSymbols.length > 0 ? (
-          <pre className={css.json}>{stringifyDebug(unresolvedSymbols.slice(0, 30))}</pre>
+          <pre className={css.json}>{stringifyDebug(unresolvedSymbols)}</pre>
         ) : null}
       </Section>
 
@@ -598,7 +595,7 @@ function PipelineTab({
         {pipelineView === "snapshot" ? (
           <pre className={css.json}>{stringifyDebug({
             revision: snapshot.revision,
-            source: snapshot.source.slice(0, 500) + (snapshot.source.length > 500 ? "..." : ""),
+            source: snapshot.source,
             activeFigureId: snapshot.activeFigureId,
             figures: snapshot.figures,
             editHandles: snapshot.editHandles.length,
@@ -662,7 +659,7 @@ function EmptyState({ text }: { text: string }) {
 function DiagnosticList({ diagnostics }: { diagnostics: readonly DiagnosticRow[] }) {
   return (
     <div className={css.itemList}>
-      {diagnostics.slice(0, MAX_LIST_ROWS).map((diagnostic, index) => (
+      {diagnostics.map((diagnostic, index) => (
         <article key={`${diagnostic.source}-${diagnostic.span.from}-${diagnostic.span.to}-${index}`} className={`${css.diagnostic} ${diagnostic.severity === "error" ? css.diagnosticError : css.diagnosticWarning}`}>
           <div className={css.itemHeader}>
             <span className={css.itemTitle}>{diagnostic.source} {diagnostic.severity}</span>
@@ -679,7 +676,7 @@ function DiagnosticList({ diagnostics }: { diagnostics: readonly DiagnosticRow[]
 function HandleList({ activeHandleId, handles }: { activeHandleId: string | null; handles: readonly EditHandle[] }) {
   return (
     <div className={css.itemList}>
-      {handles.slice(0, MAX_LIST_ROWS).map((handle) => (
+      {handles.map((handle) => (
         <article key={handle.runtimeId} className={`${css.item} ${handle.id === activeHandleId ? css.itemActive : ""}`}>
           <div className={css.itemHeader}>
             <span className={css.itemTitle}>{handle.handleType} / {handle.kind}</span>
@@ -692,7 +689,7 @@ function HandleList({ activeHandleId, handles }: { activeHandleId: string | null
               ["rewrite mode", handle.rewriteMode],
               ["coordinate form", handle.coordinateForm],
               ["world", formatPoint(handle.world)],
-              ["source text", truncate(handle.sourceText, 80)],
+              ["source text", handle.sourceText],
               ["rewrite target", handle.rewriteTargetHandleId ?? "none"],
               ["positioning", "positioningContext" in handle && handle.positioningContext ? `${handle.positioningContext.direction} of ${handle.positioningContext.targetNodeName}` : "none"],
               ["path attachment", "pathAttachmentContext" in handle && handle.pathAttachmentContext ? `${handle.pathAttachmentContext.hostPathSourceId} @ ${handle.pathAttachmentContext.pos}` : "none"]
@@ -705,9 +702,9 @@ function HandleList({ activeHandleId, handles }: { activeHandleId: string | null
 }
 
 function SourcePreview({ source, span }: { source: string; span: { from: number; to: number } }) {
-  const preview = source.slice(span.from, span.to).trim().replace(/\s+/g, " ");
+  const preview = source.slice(span.from, span.to).trim();
   if (!preview) return null;
-  return <pre className={css.sourcePreview}>{truncate(preview, 260)}</pre>;
+  return <pre className={css.sourcePreview}>{preview}</pre>;
 }
 
 function collectDiagnostics(snapshot: ReturnType<typeof useEditorStore.getState>["snapshot"]): DiagnosticRow[] {
@@ -853,7 +850,7 @@ function summarizeStyle(element: SceneElement): string {
 
 function summarizeGeometry(element: SceneElement): string {
   if (element.kind === "Text") {
-    return `pos ${formatPoint(element.position)}, text "${truncate(element.text, 60)}"`;
+    return `pos ${formatPoint(element.position)}, text "${element.text}"`;
   }
   if (element.kind === "Circle") {
     return `center ${formatPoint(element.center)}, r ${formatNumber(element.radius)}`;
@@ -913,10 +910,6 @@ function formatFeature(feature: string): string {
 
 function joinList(values: readonly string[]): string {
   return values.length > 0 ? values.join(", ") : "none";
-}
-
-function truncate(value: string, maxLength: number): string {
-  return value.length > maxLength ? `${value.slice(0, maxLength - 3)}...` : value;
 }
 
 function stringifyDebug(value: unknown): string {

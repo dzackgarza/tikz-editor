@@ -1,7 +1,7 @@
+import { getActiveEditorPlatform } from "../platform/current";
 import { renderTikzToSvg } from "tikz-editor/render/index";
 import { serializeSvgModel, serializeSvgModelAsync } from "tikz-editor/svg/index";
 
-// Chromium custom clipboard formats require the "web " prefix.
 export const TIKZ_CLIPBOARD_MIME = "web application/x-tikz-editor+json";
 export const PLAIN_TEXT_CLIPBOARD_MIME = "text/plain";
 export const SVG_CLIPBOARD_MIME = "image/svg+xml";
@@ -158,6 +158,20 @@ export function readClipboardPayloadFromDataTransfer(
 export async function readClipboardPayloadFromSystemClipboard(): Promise<
   { kind: "success"; payload: TikzClipboardPayload } | { kind: "failure"; reason: ClipboardReadFailureReason }
 > {
+  const clipboard = getActiveEditorPlatform().clipboard;
+  if (clipboard?.nativeText === true) {
+    if (typeof clipboard.readText !== "function") return { kind: "failure", reason: "unavailable" };
+    try {
+      const plainText = await clipboard.readText();
+      if (plainText.length === 0) return { kind: "failure", reason: "empty" };
+      const payload = parseClipboardPayloadFromPlainText(plainText);
+      return payload ? { kind: "success", payload } : { kind: "failure", reason: "invalid" };
+    } catch (error) {
+      logClipboardDebug("Native clipboard read failed.", { error: describeError(error) });
+      return { kind: "failure", reason: "blocked" };
+    }
+  }
+
   if (typeof navigator === "undefined" || !navigator.clipboard) {
     return { kind: "failure", reason: "unavailable" };
   }
@@ -389,6 +403,18 @@ export async function writeClipboardPayload(
   payload: TikzClipboardPayload,
   options: { svgText?: string | null } = {}
 ): Promise<boolean> {
+  const clipboard = getActiveEditorPlatform().clipboard;
+  if (clipboard?.nativeText === true) {
+    if (typeof clipboard.writeText !== "function") return false;
+    try {
+      await clipboard.writeText(payload.plainText);
+      return true;
+    } catch (error) {
+      logClipboardDebug("Native clipboard write failed.", { error: describeError(error) });
+      return false;
+    }
+  }
+
   if (typeof navigator === "undefined" || !navigator.clipboard) {
     logClipboardDebug("Clipboard write unavailable: navigator.clipboard missing.");
     return false;
@@ -424,7 +450,6 @@ export async function writeClipboardPayload(
           }
           return didWrite;
         } catch (error) {
-          // Some browsers reject image/svg+xml in ClipboardItem; retry without SVG.
           logClipboardDebug("Clipboard write with SVG failed; retrying without SVG payload.", { error: describeError(error) });
           const didWriteWithoutSvg = await writeMultiFormat(false);
           if (didWriteWithoutSvg) {
@@ -447,7 +472,6 @@ export async function writeClipboardPayload(
       }
       return didWrite;
     } catch (error) {
-      // Fall through to writeText fallback.
       logClipboardDebug("ClipboardItem write failed; falling back to writeText.", { wantsSvg, error: describeError(error) });
     }
   }

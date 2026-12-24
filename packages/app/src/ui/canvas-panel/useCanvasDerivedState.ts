@@ -1,13 +1,16 @@
+import type { LatticeTransform } from "tikz-editor/edit/snapping";
 import { useMemo } from "react";
-import { pt, worldPoint } from "tikz-editor/coords/index";
+import { appendArcCommand } from "tikz-editor/semantic/path/arc";
+import { applyMatrix, inverseMatrix } from "tikz-editor/semantic/transform";
+import { pt, worldPoint, worldTransform } from "tikz-editor/coords/index";
 import { PT_PER_CM } from "tikz-editor/edit/format";
 import type { ScenePathCommand } from "tikz-editor/semantic/types";
 import type { WorldPoint } from "../coords/types";
 import type { SvgViewBox } from "tikz-editor/svg/types";
 import type { NodeShapePresetId } from "tikz-editor/edit/inspector";
 import type { CanvasTransform, ToolMode } from "../../store/types";
-import { distanceSquared, fmt, worldToSvgPoint, worldToSvgY } from "./geometry";
-import { resolveBezierControlsFromBend } from "./interaction-helpers";
+import { arcThroughThree, circleOnDiameter, circleThroughThree, distanceSquared, fmt, worldToSvgPoint, worldToSvgY } from "./geometry";
+import { resolveBezierControlsFromBend, type BezierLattice } from "./interaction-helpers";
 import { resolveAddShapeDraft, resolveAddShapeOriginFromDrag } from "./add-shape-draft";
 import {
   pathToolCanClose,
@@ -15,8 +18,10 @@ import {
   pathToolShouldClose
 } from "./path-tool";
 import { resolveFreehandPreviewSegments } from "./freehand-tool";
+import { smoothPolyline } from "../../original-ink";
+import { useSettingsStore } from "../../settings/useSettingsStore";
 import { buildAnchoredGridPreviewLines } from "./panel-helpers";
-import type { CanvasSnapshot, DragState, FreehandToolDraft, PathToolDraft, PendingBezier } from "./types";
+import type { ArcDraft, TapDraft, CanvasSnapshot, DragState, FreehandToolDraft, PathToolDraft, PendingBezier } from "./types";
 import type { ToolPreview } from "./overlays";
 
 const TOOL_PREVIEW_CIRCLE_RADIUS_PT = 0.8 * PT_PER_CM;
@@ -34,10 +39,14 @@ export type UseCanvasDerivedStateArgs = {
   toolCursorWorld: WorldPoint | null;
   selectedAddShape: Exclude<NodeShapePresetId, "custom">;
   freehandDraft: FreehandToolDraft | null;
-  freehandSmoothingPx: number;
+  settlingInk: readonly FreehandToolDraft[];
   pathDraft: PathToolDraft | null;
   pathSegmentDraft: Extract<DragState, { kind: "tool-path-segment" }> | null;
   pendingBezier: PendingBezier | null;
+  arcDraft: ArcDraft | null;
+  tapDraft: TapDraft | null;
+  latticeLock: boolean;
+  latticeTransform?: LatticeTransform;
   bezierBendDraft: Extract<DragState, { kind: "tool-bezier-bend" }> | null;
   canvasTransform: CanvasTransform;
 };
@@ -50,20 +59,82 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
     toolCursorWorld,
     selectedAddShape,
     freehandDraft,
-    freehandSmoothingPx,
+    settlingInk,
     pathDraft,
     pathSegmentDraft,
     pendingBezier,
+    arcDraft,
+    tapDraft,
+    latticeLock,
+    latticeTransform,
     bezierBendDraft,
     canvasTransform
   } = args;
+  const bezierLattice: BezierLattice = latticeLock ? { transform: latticeTransform } : null;
+  const penSmoothing = useSettingsStore((state) => state.settings.toolbar.penSmoothing);
 
   const toolPreview = useMemo((): ToolPreview | null => {
     if (!svgResult || toolMode === "select") {
       return null;
     }
 
-    if (toolMode === "addNode" || toolMode === "addMatrix" || (toolMode === "addShape" && !toolDraft)) {
+    if (tapDraft && toolCursorWorld) {
+      const [first, second] = tapDraft.points;
+      const toSvg = (point: { x: number; y: number }) => worldToSvgPoint(wp(point.x, point.y), svgResult.viewBox);
+      const line = (): ToolPreview => {
+        const [from, to] = [toSvg(first), toSvg(toolCursorWorld)];
+        return { kind: "line", x1: from.x, y1: from.y, x2: to.x, y2: to.y, arrow: false };
+      };
+      const circlePreview = (circle: { center: { x: number; y: number }; radius: number }): ToolPreview => {
+        const center = toSvg(circle.center);
+        return { kind: "circle", cx: center.x, cy: center.y, r: circle.radius };
+      };
+      if (tapDraft.construction === "circle-diameter") return circlePreview(circleOnDiameter(first, toolCursorWorld));
+      if (!second) return line();
+      const circle = circleThroughThree(first, second, toolCursorWorld);
+      if (!circle) return line();
+      if (tapDraft.construction === "circle-three-points") return circlePreview(circle);
+      const { startAngle, sweep } = arcThroughThree(circle.center, first, second, toolCursorWorld);
+      const commands: ScenePathCommand[] = [{ kind: "M", to: first }];
+      appendArcCommand(commands, first, { rx: circle.radius, ry: circle.radius, startAngle, endAngle: startAngle + sweep }, worldTransform(1, 0, 0, 1, 0, 0));
+      return { kind: "path", d: encodeArcPreview(commands, svgResult.viewBox) };
+    }
+
+    if (toolMode === "addArc" && arcDraft) {
+      const center = worldToSvgPoint(arcDraft.center, svgResult.viewBox);
+      const cursor = toolCursorWorld ? worldToSvgPoint(toolCursorWorld, svgResult.viewBox) : center;
+      if (!arcDraft.start) {
+        return { kind: "line", x1: center.x, y1: center.y, x2: cursor.x, y2: cursor.y, arrow: false };
+      }
+      if (latticeTransform) {
+        const frame = worldTransform(latticeTransform.a, latticeTransform.b, latticeTransform.c, latticeTransform.d, latticeTransform.e, latticeTransform.f);
+        const inverse = inverseMatrix(frame);
+        if (inverse) {
+          const centerLocal = applyMatrix(inverse, arcDraft.center), startLocal = applyMatrix(inverse, arcDraft.start);
+          const endLocal = applyMatrix(inverse, toolCursorWorld ?? arcDraft.start);
+          const radius = Math.hypot(startLocal.x - centerLocal.x, startLocal.y - centerLocal.y);
+          const startAngle = Math.atan2(startLocal.y - centerLocal.y, startLocal.x - centerLocal.x) * 180 / Math.PI;
+          const rawEnd = Math.atan2(endLocal.y - centerLocal.y, endLocal.x - centerLocal.x) * 180 / Math.PI;
+          const sweep = rawEnd - startAngle + Math.round(((arcDraft.sweep ?? 0) - (rawEnd - startAngle)) / 360) * 360;
+          const endAngle = startAngle + sweep;
+          const commands: ScenePathCommand[] = [{ kind: "M", to: arcDraft.start }];
+          appendArcCommand(commands, arcDraft.start, { rx: radius, ry: radius, startAngle, endAngle }, frame);
+          return { kind: "path", d: encodeArcPreview(commands, svgResult.viewBox) };
+        }
+      }
+      const radius = Math.hypot(arcDraft.start.x - arcDraft.center.x, arcDraft.start.y - arcDraft.center.y);
+      const startAngle = Math.atan2(arcDraft.start.y - arcDraft.center.y, arcDraft.start.x - arcDraft.center.x);
+      const endAngle = toolCursorWorld
+        ? Math.atan2(toolCursorWorld.y - arcDraft.center.y, toolCursorWorld.x - arcDraft.center.x)
+        : startAngle;
+      const endWorld = wp(arcDraft.center.x + radius * Math.cos(endAngle), arcDraft.center.y + radius * Math.sin(endAngle));
+      const end = worldToSvgPoint(endWorld, svgResult.viewBox);
+      const start = worldToSvgPoint(arcDraft.start, svgResult.viewBox);
+      const delta = Math.atan2(endWorld.y - arcDraft.center.y, endWorld.x - arcDraft.center.x) - startAngle;
+      return { kind: "path", d: `M ${start.x} ${start.y} A ${radius} ${radius} 0 ${Math.abs(delta) > Math.PI ? 1 : 0} ${delta < 0 ? 1 : 0} ${end.x} ${end.y}` };
+    }
+
+    if (toolMode === "addNode" || toolMode === "addPoint" || toolMode === "addImage" || toolMode === "addMatrix" || (toolMode === "addShape" && !toolDraft)) {
       const liveWorld = toolDraft?.currentWorld ?? toolCursorWorld;
       if (!liveWorld) {
         return null;
@@ -73,7 +144,8 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
     }
 
     if (toolMode === "addFreehand") {
-      if (!freehandDraft || freehandDraft.points.length < 2) {
+      const marks = freehandDraft && freehandDraft.points.length >= 2 ? [...settlingInk, freehandDraft] : settlingInk;
+      if (marks.length === 0) {
         if (!toolCursorWorld) {
           return null;
         }
@@ -82,17 +154,23 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
       }
 
       const segments: Extract<ToolPreview, { kind: "freehand" }>["segments"] = [];
-      for (const segment of resolveFreehandPreviewSegments(freehandDraft, freehandSmoothingPx, canvasTransform.scale)) {
+      for (const mark of marks) {
+      let start = true;
+      const smoothed = penSmoothing === 0 ? mark
+        : { ...mark, points: smoothPolyline(mark.points, penSmoothing).map((point) => worldPoint(pt(point.x), pt(point.y))) };
+      for (const segment of resolveFreehandPreviewSegments(smoothed)) {
         if (segment.kind === "line") {
           const from = worldToSvgPoint(segment.from, svgResult.viewBox);
           const to = worldToSvgPoint(segment.to, svgResult.viewBox);
           segments.push({
             kind: "line",
+            start,
             x1: from.x,
             y1: from.y,
             x2: to.x,
             y2: to.y
           });
+          start = false;
           continue;
         }
 
@@ -102,6 +180,7 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
         const to = worldToSvgPoint(segment.to, svgResult.viewBox);
         segments.push({
           kind: "bezier",
+          start,
           x1: from.x,
           y1: from.y,
           c1x: c1.x,
@@ -111,13 +190,15 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
           x2: to.x,
           y2: to.y
         });
+        start = false;
+      }
       }
 
       return { kind: "freehand", segments };
     }
 
     const makeBezierPreview = (startWorld: WorldPoint, endWorld: WorldPoint, bendWorld: WorldPoint): ToolPreview => {
-      const controls = resolveBezierControlsFromBend(startWorld, endWorld, bendWorld);
+      const controls = resolveBezierControlsFromBend(startWorld, endWorld, bendWorld, bezierLattice);
       const start = worldToSvgPoint(startWorld, svgResult.viewBox);
       const end = worldToSvgPoint(controls.endWorld, svgResult.viewBox);
       const c1 = worldToSvgPoint(controls.control1, svgResult.viewBox);
@@ -182,7 +263,8 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
           const controls = resolveBezierControlsFromBend(
             pathSegmentDraft.startWorld,
             pathSegmentDraft.endWorld,
-            pathSegmentDraft.bendWorld
+            pathSegmentDraft.bendWorld,
+            bezierLattice
           );
           const from = worldToSvgPoint(pathSegmentDraft.startWorld, svgResult.viewBox);
           const c1 = worldToSvgPoint(controls.control1, svgResult.viewBox);
@@ -394,6 +476,21 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
       };
     }
 
+    if (latticeTransform) {
+      const frame = worldTransform(latticeTransform.a, latticeTransform.b, latticeTransform.c, latticeTransform.d, latticeTransform.e, latticeTransform.f);
+      const inverse = inverseMatrix(frame);
+      if (inverse) {
+        const center = applyMatrix(inverse, toolDraft.startWorld), edge = applyMatrix(inverse, toolDraft.currentWorld);
+        const radius = Math.hypot(edge.x - center.x, edge.y - center.y) || TOOL_PREVIEW_CIRCLE_RADIUS_PT;
+        let from = applyMatrix(frame, wp(center.x + radius, center.y));
+        const commands: ScenePathCommand[] = [{ kind: "M", to: from }];
+        for (let angle = 0; angle < 360; angle += 90) {
+          from = appendArcCommand(commands, from, { rx: radius, ry: radius, startAngle: angle, endAngle: angle + 90 }, frame).endpoint;
+        }
+        commands.push({ kind: "Z" });
+        return { kind: "path", d: encodeArcPreview(commands, svgResult.viewBox) };
+      }
+    }
     const dx = toolDraft.currentWorld.x - toolDraft.startWorld.x;
     const dy = toolDraft.currentWorld.y - toolDraft.startWorld.y;
     const radius = Math.hypot(dx, dy);
@@ -404,7 +501,7 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
       cy: start.y,
       r: radius > 1e-4 ? radius : TOOL_PREVIEW_CIRCLE_RADIUS_PT
     };
-  }, [bezierBendDraft, canvasTransform.scale, freehandDraft, freehandSmoothingPx, pathDraft, pathSegmentDraft, pendingBezier, selectedAddShape, svgResult, toolCursorWorld, toolDraft, toolMode]);
+  }, [arcDraft, tapDraft, latticeTransform, latticeLock, bezierBendDraft, canvasTransform.scale, freehandDraft, settlingInk, pathDraft, penSmoothing, pathSegmentDraft, pendingBezier, selectedAddShape, svgResult, toolCursorWorld, toolDraft, toolMode]);
 
   return {
     toolPreview
@@ -441,4 +538,13 @@ function encodeTranslatedPathPreview(
     parts.push("Z");
   }
   return parts.join(" ");
+}
+
+function encodeArcPreview(commands: readonly ScenePathCommand[], viewBox: SvgViewBox): string {
+  return commands.map((command) => {
+    if (command.kind === "Z") return "Z";
+    const to = worldToSvgPoint(command.to, viewBox);
+    if (command.kind === "A") return `A ${command.rx} ${command.ry} ${-command.xAxisRotation} ${command.largeArc ? 1 : 0} ${command.sweep ? 0 : 1} ${to.x} ${to.y}`;
+    return `${command.kind} ${to.x} ${to.y}`;
+  }).join(" ");
 }

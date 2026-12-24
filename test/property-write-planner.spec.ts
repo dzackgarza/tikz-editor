@@ -149,6 +149,26 @@ describe("property write planner", () => {
     expect(result.changedSourceIds).toEqual(["path:0"]);
   });
 
+  it("keeps an explicit fill=none paint state", () => {
+    const source = String.raw`\begin{tikzpicture}
+  \draw[fill=red!50!blue] (2,2) circle (1.2);
+\end{tikzpicture}`;
+
+    const result = applyPlannedSetPropertyAction(source, {
+      elementId: "path:0",
+      key: "fill",
+      value: "none",
+      clearKeys: ["pattern", "pattern color", "shade", "shading"]
+    });
+
+    expectSuccessSource(
+      result,
+      String.raw`\begin{tikzpicture}
+  \draw[fill=none] (2,2) circle (1.2);
+\end{tikzpicture}`
+    );
+  });
+
   it("omits explicit no-arrow defaults when omission is render-equivalent", () => {
     const source = String.raw`\begin{tikzpicture}
   \draw[red, thick, ->] (0,0) -- (1,0);
@@ -248,7 +268,7 @@ describe("property write planner", () => {
     );
   });
 
-  it("omits explicit disabled fills when omission is render-equivalent", () => {
+  it("keeps explicit disabled fills when omission is render-equivalent", () => {
     const source = String.raw`\begin{tikzpicture}
   \draw[fill=red] (0,0) rectangle (1,1);
 \end{tikzpicture}`;
@@ -261,7 +281,7 @@ describe("property write planner", () => {
         clearKeys: ["red"]
       }),
       String.raw`\begin{tikzpicture}
-  \draw (0,0) rectangle (1,1);
+  \draw[fill=none] (0,0) rectangle (1,1);
 \end{tikzpicture}`
     );
   });

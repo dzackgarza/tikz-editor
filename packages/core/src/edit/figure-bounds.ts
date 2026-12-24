@@ -23,8 +23,11 @@ export type SetFigureBoundsAction =
   | { kind: "setFigureBounds"; mode: "fixed"; x: number; y: number; width: number; height: number };
 
 export function resolveFigureBoundsState(source: string, parseOptions: EditParseOptions = {}): FigureBoundsState {
-  const parsed = parseTikzForEdit(source, parseOptions);
-  const statement = firstGeometryStatement(parsed.figure.body);
+  return resolveFigureBoundsStateOfFigure(parseTikzForEdit(source, parseOptions).figure);
+}
+
+export function resolveFigureBoundsStateOfFigure(figure: TikzFigure): FigureBoundsState {
+  const statement = firstGeometryStatement(figure.body);
   if (statement?.kind !== "Path") {
     return { mode: "auto" };
   }

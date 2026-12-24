@@ -40,7 +40,7 @@ import {
   mapExpansionSpan,
   remapDiagnostics
 } from "./attribution.js";
-import type { OptionEntry, OptionListAst } from "../options/types.js";
+import type { OptionListAst } from "../options/types.js";
 import {
   beginStatementEffectTracking,
   readContextMacroBinding,
@@ -239,7 +239,7 @@ export function createSemanticEvaluationRun(
   const parent = currentFrame(context);
   const rootCustomStyles = cloneCustomStyleRegistry(parent.customStyles);
   const figureSourceRef: StyleSourceRef = {
-    sourceId: `figure:${figure.span.from}:${figure.span.to}`,
+    sourceId: `figure:${figure.span.from}:options`,
     sourceSpan: figure.options?.span ?? figure.span,
     sourceKind: "figure-options",
     label: "figure"
@@ -263,9 +263,7 @@ export function createSemanticEvaluationRun(
       parent.styleChain,
       (raw) => resolveContextColorAliasValue(context, raw)
     );
-    if (containsCmOption(rootDelta.expandedOptionLists)) {
-      markFeature(featureUsage, "transform_cm", "supported");
-    }
+    markTransformOptionFeatures(featureUsage, rootDelta.expandedOptionLists);
     const rootMeta = resolveFrameMeta(parent, rootDelta.expandedOptionLists, figureSourceRef);
     if (collectBackgroundOptionEffects(context, rootDelta.expandedOptionLists, figureSourceRef)) {
       markFeature(featureUsage, "backgrounds_library", "supported");
@@ -911,9 +909,7 @@ function evaluateStatement(
     );
     if (optionLists.length > 0) {
       markFeature(featureUsage, "options_structured", "supported");
-      if (containsCmOption(expandedOptionLists)) {
-        markFeature(featureUsage, "transform_cm", "supported");
-      }
+      markTransformOptionFeatures(featureUsage, expandedOptionLists);
     }
     const scopedCustomStyles = cloneCustomStyleRegistry(parent.customStyles);
     const scopedPicDefinitions = clonePicDefinitionRegistry(parent.picDefinitions);
@@ -1090,9 +1086,7 @@ function evaluateStatement(
     );
     if (optionLists.length > 0) {
       markFeature(featureUsage, "options_structured", "supported");
-      if (containsCmOption(expandedOptionLists)) {
-        markFeature(featureUsage, "transform_cm", "supported");
-      }
+      markTransformOptionFeatures(featureUsage, expandedOptionLists);
     }
     const scopedCustomStyles = cloneCustomStyleRegistry(parent.customStyles);
     const scopedPicDefinitions = clonePicDefinitionRegistry(parent.picDefinitions);
@@ -1400,9 +1394,7 @@ function evaluatePicOperationInStatement(
   }
 
   pushStyleDiagnostics(diagnostics, resolvedPicStyle.diagnostics, "Pic option issue", item.optionsSpan ?? item.span);
-  if (containsCmOption(resolvedPicStyle.expandedOptionLists)) {
-    markFeature(featureUsage, "transform_cm", "supported");
-  }
+  markTransformOptionFeatures(featureUsage, resolvedPicStyle.expandedOptionLists);
 
   const parsed = parseStatementsFromBodyWithMapping(
     resolvedCode.codeRaw,
@@ -2665,20 +2657,14 @@ function angleOnArc(angle: number, start: number, end: number, sweep: boolean): 
   return aa <= s + epsilon && aa >= e - epsilon;
 }
 
-function containsCmOption(optionLists: OptionListAst[]): boolean {
-  for (const list of optionLists) {
-    for (const entry of list.entries) {
-      if (!isCmOptionEntry(entry)) {
-        continue;
-      }
-      return true;
-    }
+function markTransformOptionFeatures(featureUsage: FeatureUsage, optionLists: OptionListAst[]): void {
+  const keys = optionLists.flatMap((list) => list.entries.flatMap((entry) => entry.kind === "kv" ? [entry.key] : []));
+  if (keys.some((key) => key === "cm" || key === "/tikz/cm")) {
+    markFeature(featureUsage, "transform_cm", "supported");
   }
-  return false;
-}
-
-function isCmOptionEntry(entry: OptionEntry): boolean {
-  return entry.kind === "kv" && (entry.key === "cm" || entry.key === "/tikz/cm");
+  if (keys.some((key) => /^(\/tikz\/)?[xy]slant$/u.test(key))) {
+    markFeature(featureUsage, "transform_slant", "supported");
+  }
 }
 
 export function initializeFeatureUsage(): FeatureUsage {

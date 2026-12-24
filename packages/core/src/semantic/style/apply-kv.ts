@@ -3,7 +3,7 @@ import { parseCoordinateLike, parseLength } from "../coords/parse-length.js";
 import { multiplyMatrix, rotationMatrix, scaleMatrix, translationMatrix } from "../transform.js";
 import type { WorldPoint } from "../../coords/points.js";
 import { pt } from "../../coords/scalars.js";
-import type { WorldTransform } from "../../coords/transforms.js";
+import { worldTransform, type WorldTransform } from "../../coords/transforms.js";
 import {
   SHADOW_INHERIT_FILL,
   SHADOW_INHERIT_STROKE,
@@ -787,6 +787,12 @@ export function applyKvEntry(
     }
     return { style, transform: multiplyMatrix(transform, scaleMatrix(1, factor)), diagnostics: [] };
   }
+  if (key === "xslant" || key === "yslant" || key === "/tikz/xslant" || key === "/tikz/yslant") {
+    const factor = Number(normalizeOptionValue(valueRaw));
+    if (!Number.isFinite(factor)) return { style, transform, diagnostics: [`invalid-slant:${valueRaw}`] };
+    const xShear = key.endsWith("xslant");
+    return { style, transform: multiplyMatrix(transform, worldTransform(1, xShear ? 0 : factor, xShear ? factor : 0, 1, 0, 0)), diagnostics: [] };
+  }
   if (key === "rotate") {
     const degrees = Number(valueRaw);
     if (!Number.isFinite(degrees)) {
@@ -803,6 +809,18 @@ export function applyKvEntry(
     const aroundMatrix = multiplyMatrix(
       translationMatrix(pivot.x, pivot.y),
       multiplyMatrix(rotationMatrix(angleDeg), translationMatrix(pt(-1 * pivot.x), pt(-1 * pivot.y)))
+    );
+    return { style, transform: multiplyMatrix(transform, aroundMatrix), diagnostics: [] };
+  }
+  if (key === "scale around" || key === "/tikz/scale around") {
+    const parsed = parseRotateAroundValue(valueRaw, resolveCoordinate);
+    if (!parsed) {
+      return { style, transform, diagnostics: [`invalid-scale-around:${valueRaw}`] };
+    }
+    const { angleDeg: factor, pivot } = parsed;
+    const aroundMatrix = multiplyMatrix(
+      translationMatrix(pivot.x, pivot.y),
+      multiplyMatrix(scaleMatrix(factor, factor), translationMatrix(pt(-1 * pivot.x), pt(-1 * pivot.y)))
     );
     return { style, transform: multiplyMatrix(transform, aroundMatrix), diagnostics: [] };
   }
