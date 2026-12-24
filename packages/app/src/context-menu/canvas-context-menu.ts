@@ -532,6 +532,11 @@ export function buildCanvasContextMenuDefinition(
         label: "Ruler Guides"
       },
       {
+        kind: "command",
+        commandId: APP_MENU_COMMAND_IDS.TOGGLE_OUTPUT_BOUNDS,
+        label: "Output Bounds"
+      },
+      {
         kind: "submenu",
         label: "Snapping",
         items: SNAP_ITEMS

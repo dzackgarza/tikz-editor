@@ -53,7 +53,7 @@ import { fmt, worldToSvgY, type RulerTick, type VisibleRanges } from "./geometry
 import { CanvasContextMenu } from "../CanvasContextMenu";
 import { RenderedTooltip } from "../RenderedTooltip";
 import { SnapControl } from "../SnapControl";
-import { ZoomDisplayControl } from "../ZoomDisplayControl";
+import { CanvasZoomControls } from "../CanvasZoomControls";
 import type { CommandBindings, CommandOrigin } from "../editor-command-runtime";
 import type { GridLines } from "./useCanvasGuidesAndRulers";
 import type { GuideOrientation } from "./types";
@@ -1127,7 +1127,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
             <SnapControl triggerClassName={css.cornerButton} activeClassName={css.cornerButtonActive} />
           </div>
           <div className={[css.canvasCorner, css.canvasCornerEnd].join(" ")} data-canvas-corner>
-            <ZoomDisplayControl triggerClassName={css.cornerButton} />
+            <CanvasZoomControls buttonClassName={css.cornerButton} />
           </div>
         </> : null}
       </div>

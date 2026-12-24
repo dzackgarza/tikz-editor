@@ -32,7 +32,7 @@ export type ToolMode =
   | "addBezier";
 export type CanvasDragKind = "element" | "resize" | "rotate" | "handle" | "pan" | "marquee" | "tool-create";
 export type CanvasAid = "grid" | "rulers" | "guides" | "transparencyGrid" | "documentBounds";
-export type ZoomRequestDirection = "in" | "out";
+export type ZoomRequestDirection = "in" | "out" | "selection";
 
 export type DeveloperLogEntry = {
   id: string;

@@ -10,7 +10,8 @@ export function ToolbarToolPopup({
   children,
   popupTestId,
   popupClassName,
-  label = "Tool options"
+  label = "Tool options",
+  role = "dialog"
 }: {
   open: boolean;
   onClose: () => void;
@@ -19,6 +20,7 @@ export function ToolbarToolPopup({
   popupTestId?: string;
   popupClassName?: string;
   label?: string;
+  role?: "dialog" | "menu";
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -120,7 +122,7 @@ export function ToolbarToolPopup({
         <div
           ref={popupRef}
           className={[css.popup, popupClassName ?? ""].filter(Boolean).join(" ")}
-          role="dialog"
+          role={role}
           aria-label={label}
           data-testid={popupTestId}
           style={{ position: "fixed", ...popupPosition, overflowY: "auto" }}

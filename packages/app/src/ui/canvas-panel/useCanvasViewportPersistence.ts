@@ -15,10 +15,10 @@ import { px, viewportPoint } from "tikz-editor/coords/index";
 
 import { useEditorStore } from "../../store/store";
 import { PRINTED_SIZE_SCALE } from "../../store/workspace-state";
-import type { CanvasDragKind, CanvasTransform } from "../../store/types";
+import type { CanvasDragKind, CanvasTransform, ZoomRequestDirection } from "../../store/types";
 import { clamp, transformShowing, viewportToSvgPoint } from "./geometry";
 import { sameTransform } from "./useCanvasViewportEffects";
-import type { CanvasDispatch, CanvasSnapshot, ValueSetter } from "./types";
+import type { CanvasDispatch, CanvasSnapshot, SelectionBounds, ValueSetter } from "./types";
 
 type FigureViewportState = {
   transform: CanvasTransform;
@@ -28,6 +28,7 @@ type FigureViewportState = {
 export type UseCanvasViewportPersistenceArgs = {
   coordinateFrame?: LatticeTransform;
   contentBounds: WorldBounds | undefined;
+  selectionBounds: readonly SelectionBounds[];
   baseSvgResult: CanvasSnapshot["svg"];
   svgResult: CanvasSnapshot["svg"];
   viewportSize: { width: number; height: number };
@@ -46,7 +47,7 @@ export type UseCanvasViewportPersistenceArgs = {
   autoViewRef: MutableRefObject<CanvasTransform | null>;
   fitToContentRequestToken: number;
   zoomRequestToken: number;
-  zoomRequestDirection: "in" | "out" | null;
+  zoomRequestDirection: ZoomRequestDirection | null;
   zoomScaleRequestToken: number;
   zoomScaleRequestValue: number | null;
   activeCanvasDragKind: CanvasDragKind | null;
@@ -61,6 +62,7 @@ export type UseCanvasViewportPersistenceArgs = {
 export function useCanvasViewportPersistence({
   coordinateFrame,
   contentBounds,
+  selectionBounds,
   baseSvgResult,
   svgResult,
   viewportSize,
@@ -120,28 +122,25 @@ export function useCanvasViewportPersistence({
 
   const maxZoomScale = Math.max(MAX_SCALE, fitToContentScale == null ? MAX_SCALE : fitToContentScale * 2);
 
-  const fitToContent = useCallback((): boolean => {
-    const fitViewBox = contentBox;
+  const fitBox = useCallback((box: { x: number; y: number; width: number; height: number } | undefined): boolean => {
     const renderViewBox = svgResult?.viewBox ?? baseSvgResult?.viewBox;
-    if (!fitViewBox || !renderViewBox || !viewportRef.current) return false;
+    if (!box || !renderViewBox || !viewportRef.current) return false;
 
     const free = railFreeArea(viewportRef.current);
-    const viewportWidth = free.width;
-    const viewportHeight = free.height;
-
-    const scale = computeFitToContentScale(fitViewBox, viewportWidth, viewportHeight, MIN_SCALE, MAX_SCALE);
+    const scale = computeFitToContentScale(box, free.width, free.height, MIN_SCALE, MAX_SCALE);
     if (scale == null) {
       return false;
     }
 
-    const fitLeft = free.left + (viewportWidth - fitViewBox.width * scale) / 2;
-    const fitTop = free.top + (viewportHeight - fitViewBox.height * scale) / 2;
-    const translateX = fitLeft - (fitViewBox.x - renderViewBox.x) * scale;
-    const translateY = fitTop - (fitViewBox.y - renderViewBox.y) * scale;
+    const fitLeft = free.left + (free.width - box.width * scale) / 2;
+    const fitTop = free.top + (free.height - box.height * scale) / 2;
+    const translateX = fitLeft - (box.x - renderViewBox.x) * scale;
+    const translateY = fitTop - (box.y - renderViewBox.y) * scale;
 
     dispatchCanvasTransform({ translateX, translateY, scale });
     return true;
-  }, [baseSvgResult, contentBox, dispatchCanvasTransform, MAX_SCALE, MIN_SCALE, svgResult, viewportRef]);
+  }, [baseSvgResult, dispatchCanvasTransform, MAX_SCALE, MIN_SCALE, svgResult, viewportRef]);
+  const fitToContent = useCallback((): boolean => fitBox(contentBox), [contentBox, fitBox]);
 
   const centerOrigin = useCallback((): boolean => {
     const viewBox = baseSvgResult?.viewBox ?? svgResult?.viewBox;
@@ -357,6 +356,12 @@ export function useCanvasViewportPersistence({
     if (!zoomRequestDirection || !svgResult || !viewportRef.current) {
       return;
     }
+    if (zoomRequestDirection === "selection") {
+      if (fitBox(selectionBox(selectionBounds)) && fitToContentModeActiveRef.current) {
+        setFitToContentModeActive(false);
+      }
+      return;
+    }
 
     const currentTransform = canvasTransformRef.current;
     const centerX = viewportRef.current.clientWidth / 2;
@@ -382,9 +387,11 @@ export function useCanvasViewportPersistence({
   }, [
     canvasTransformRef,
     dispatchCanvasTransform,
+    fitBox,
     fitToContentModeActiveRef,
     maxZoomScale,
     MIN_SCALE,
+    selectionBounds,
     setFitToContentModeActive,
     svgResult,
     viewportRef,
@@ -473,6 +480,18 @@ export function useCanvasViewportPersistence({
   ]);
 
   return { maxZoomScale, viewReady: pendingRestore === null && installedViewKey === activeFigureViewportKey };
+}
+
+function selectionBox(selection: readonly SelectionBounds[]): { x: number; y: number; width: number; height: number } | undefined {
+  if (selection.length === 0) return undefined;
+  const minX = Math.min(...selection.map(({ bounds }) => bounds.minX));
+  const minY = Math.min(...selection.map(({ bounds }) => bounds.minY));
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(1, Math.max(...selection.map(({ bounds }) => bounds.maxX)) - minX),
+    height: Math.max(1, Math.max(...selection.map(({ bounds }) => bounds.maxY)) - minY)
+  };
 }
 
 function computeFitToContentScale(

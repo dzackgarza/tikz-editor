@@ -2007,7 +2007,8 @@ export const CanvasPanel = memo(function CanvasPanel({
     hitRegions,
     visibleRanges,
     viewportWorldBounds,
-    scopeOverlay
+    scopeOverlay,
+    selectionBounds
   } = useCanvasSelectionDerivedState({
     snapshot,
     selectedElementIds,
@@ -2134,6 +2135,7 @@ export const CanvasPanel = memo(function CanvasPanel({
     lastEditChangeToken,
     coordinateFrame: snapSettingsPatch.latticeTransform,
     contentBounds: snapshot.scene?.bounds,
+    selectionBounds,
     baseSvgResult,
     svgResult,
     viewportSize,

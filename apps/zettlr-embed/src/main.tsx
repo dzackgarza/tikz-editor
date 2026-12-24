@@ -451,7 +451,7 @@ function HostBridge() {
 					else if (command.scale !== undefined) dispatch({ type: 'REQUEST_ZOOM_SCALE', scale: command.scale * PRINTED_SIZE_SCALE });
 					else if (command.direction === 'normal') dispatch({ type: 'REQUEST_ZOOM_SCALE', scale: PRINTED_SIZE_SCALE });
 					else if (command.direction === 'fit') dispatch({ type: 'REQUEST_FIT_TO_CONTENT' });
-					else if (command.direction === 'in' || command.direction === 'out') dispatch({ type: 'REQUEST_ZOOM', direction: command.direction });
+					else if (command.direction !== undefined) dispatch({ type: 'REQUEST_ZOOM', direction: command.direction });
 					else { reply(command, 'invalid-command'); return; }
 					reply(command); return;
 				}
@@ -591,7 +591,7 @@ Object.defineProperty(window, 'visualTikzEditorDebug', {
 			editHandles: state.snapshot.editHandles,
 			lastStep: state.lastStep,
 			historyStep: state.historyStep,
-			canvasAids: { grid: state.showGrid, rulers: state.showRulers, documentBounds: state.showDocumentBounds },
+			canvasAids: { grid: state.showGrid, rulers: state.showRulers, guides: state.showGuides, documentBounds: state.showDocumentBounds },
 			diagnostics: {
 				parse: state.snapshot.parseResult?.diagnostics ?? [],
 				semantic: state.snapshot.semanticResult?.diagnostics ?? [],

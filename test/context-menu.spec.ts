@@ -51,6 +51,7 @@ describe("canvas context menu definition", () => {
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_SNAP_ALIGNMENT);
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_RULERS);
     expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_GUIDES);
+    expect(commandIds).toContain(APP_MENU_COMMAND_IDS.TOGGLE_OUTPUT_BOUNDS);
   });
 
   it("defines selection-single with transform and reorder submenus", () => {
