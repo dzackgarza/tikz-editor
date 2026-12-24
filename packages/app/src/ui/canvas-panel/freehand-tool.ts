@@ -433,6 +433,90 @@ export function refitCurveRuns(
   return `\\draw ${parts.join(" ")};`;
 }
 
+/** A refit this close to the samples stays within TikZ's default line width, so it looks like the drawn stroke. */
+const UNSEEN_ERROR_PT = 0.4;
+const STROKE_CORNER_COSINE = Math.cos(Math.PI / 4);
+const REFIT_COORDINATE = /\(([^(),]+),([^(),]+)\)/gu;
+
+/** The runs of a recorded stroke between its corners, each at least `reach` from the ends and from the next. */
+export function strokeRuns(points: readonly WorldPoint[], reach: number): CurveRun[] {
+  const at = [0];
+  for (let i = 1; i < points.length; i += 1) at.push(at[i - 1] + Math.sqrt(distanceSquared(points[i - 1], points[i])));
+  const end = points.length - 1;
+  const turn = (i: number): number => {
+    let before = i, after = i;
+    while (before > 0 && at[i] - at[before] < reach) before -= 1;
+    while (after < end && at[after] - at[i] < reach) after += 1;
+    if (at[i] - at[before] < reach || at[after] - at[i] < reach) return 1;
+    const a = points[before], b = points[i], c = points[after];
+    return ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) / Math.sqrt(distanceSquared(a, b) * distanceSquared(b, c));
+  };
+  const corners: { index: number; cosine: number }[] = [];
+  for (let index = 1; index < end; index += 1) {
+    const cosine = turn(index);
+    if (!(cosine < STROKE_CORNER_COSINE)) continue;
+    const last = corners[corners.length - 1];
+    if (!last || at[index] - at[last.index] >= reach) corners.push({ index, cosine });
+    else if (cosine < last.cosine) corners[corners.length - 1] = { index, cosine };
+  }
+  return [...corners.map(({ index }) => ({ end: index, straight: false })), { end, straight: false }];
+}
+
+function distanceToPolyline(point: { x: number; y: number }, line: readonly { x: number; y: number }[]): number {
+  let nearest = Infinity;
+  for (let i = 1; i < line.length; i += 1) {
+    const a = line[i - 1], dx = line[i].x - a.x, dy = line[i].y - a.y;
+    const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+    nearest = Math.min(nearest, Math.hypot(point.x - a.x - t * dx, point.y - a.y - t * dy));
+  }
+  return nearest;
+}
+
+/** The largest distance between a stroke's samples and its refit, from the samples to the curve and back. */
+export function refitError(points: readonly WorldPoint[], refit: string): number {
+  const anchors = [...refit.matchAll(REFIT_COORDINATE)].map((match) => ({ x: Number(match[1]) / CM_PER_PT, y: Number(match[2]) / CM_PER_PT }));
+  const curve: { x: number; y: number }[] = [];
+  for (let i = 0; i + 3 < anchors.length; i += 3) {
+    const [a, b, c, d] = anchors.slice(i, i + 4);
+    for (let step = 0; step <= 64; step += 1) {
+      const t = step / 64, u = 1 - t;
+      curve.push({ x: u * u * u * a.x + 3 * u * u * t * b.x + 3 * u * t * t * c.x + t * t * t * d.x,
+        y: u * u * u * a.y + 3 * u * u * t * b.y + 3 * u * t * t * c.y + t * t * t * d.y });
+    }
+  }
+  return Math.max(...points.map((point) => distanceToPolyline(point, curve)), ...curve.map((point) => distanceToPolyline(point, points)));
+}
+
+/**
+ * The first refit of a recorded stroke, or null when the stroke keeps its samples. It has fewer segments than the
+ * drawing, and its measured error is not visible, or, for a stroke too rough for that, is within the set tolerance.
+ * Three samples do not say how the pen moved between them, so they are never refitted.
+ */
+export function firstStrokeRefit(
+  points: readonly WorldPoint[],
+  options: { toleranceWorld: number; leastToleranceWorld: number; segments: number; minAnchorSpacingWorld: number; smoothJoints: boolean }
+): { toleranceWorld: number } | null {
+  if (points.length <= 3) return null;
+  let start = 0;
+  const runs = strokeRuns(points, options.minAnchorSpacingWorld).map(({ end, straight }) => {
+    const run = { points: points.slice(start, end + 1), straight };
+    start = end;
+    return run;
+  });
+  let within: { toleranceWorld: number } | null = null;
+  for (let toleranceWorld = Math.max(options.toleranceWorld, options.leastToleranceWorld); ; toleranceWorld /= 2) {
+    const tolerance = Math.max(toleranceWorld, options.leastToleranceWorld);
+    const refit = refitCurveRuns(runs, { toleranceWorld: tolerance, ends: {},
+      minAnchorSpacingWorld: options.minAnchorSpacingWorld, smoothJoints: options.smoothJoints });
+    if (refit && [...refit.matchAll(/\.\. controls/gu)].length < options.segments) {
+      const error = refitError(points, refit);
+      if (error <= UNSEEN_ERROR_PT) return { toleranceWorld: tolerance };
+      if (!within && error <= Math.max(options.toleranceWorld, options.leastToleranceWorld)) within = { toleranceWorld: tolerance };
+    }
+    if (tolerance === options.leastToleranceWorld) return within;
+  }
+}
+
 export function simplifyCurveRange(
   source: string,
   path: ScenePath,

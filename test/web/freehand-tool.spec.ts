@@ -4,11 +4,14 @@ import {
   appendFreehandToolPoint,
   catmullRomToBezierSegments,
   createFreehandToolDraft,
+  firstStrokeRefit,
   generateFreehandToolSource,
   interpretFreehandToolSource,
   refitCurveRuns,
+  refitError,
   resolveFreehandPreviewSegments,
-  simplifyFreehandPoints
+  simplifyFreehandPoints,
+  strokeRuns
 } from "../../packages/app/src/ui/canvas-panel/freehand-tool.js";
 import { wp } from "../coords-helpers.js";
 import { geometryTraces } from "./geometry-traces.js";
@@ -39,32 +42,33 @@ describe("freehand-tool", () => {
     expect(simplified.length).toBeLessThan(points.length);
   });
 
-  it.each(geometryTraces)("refits $name within the simplification tolerance", ({ points }) => {
-    const toleranceWorld = cm(0.25);
-    const refit = refitCurveRuns([{ points: points.map(([x, y]) => wp(x, y)), straight: false }],
-      { toleranceWorld, ends: {}, minAnchorSpacingWorld: 0, smoothJoints: true })!;
-    const anchors = [...refit.matchAll(/\((-?[\d.]+),(-?[\d.]+)\)/gu)].map((match) => [cm(Number(match[1])), cm(Number(match[2]))]);
-    const curve: number[][] = [];
-    for (let i = 0; i + 3 < anchors.length; i += 3) {
-      for (let step = 0; step <= 100; step += 1) {
-        const v = step / 100, w = 1 - v;
-        curve.push([0, 1].map((axis) => w ** 3 * anchors[i][axis] + 3 * w * w * v * anchors[i + 1][axis] +
-          3 * w * v * v * anchors[i + 2][axis] + v ** 3 * anchors[i + 3][axis]));
-      }
+  // The corpus bounds are for the first Simplify from the default setting, at the zoom where 12 px are 4.5 pt.
+  it.each(geometryTraces)("keeps the first refit of $name within its error, or keeps the samples", ({ points, error }) => {
+    const samples = points.map(([x, y]) => wp(x, y));
+    const minAnchorSpacingWorld = 4.5;
+    const first = firstStrokeRefit(samples, { toleranceWorld: cm(0.25), leastToleranceWorld: cm(0.01), segments: samples.length - 1,
+      minAnchorSpacingWorld, smoothJoints: true });
+    if (points.length === 3) {
+      expect(first).toBeNull();
+      return;
     }
-    const toSegment = ([x, y]: number[], [ax, ay]: number[], [bx, by]: number[]) => {
-      const dx = bx - ax, dy = by - ay;
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-      return Math.hypot(x - ax - t * dx, y - ay - t * dy);
-    };
-    const toPolyline = (point: number[], line: readonly number[][]) =>
-      Math.min(...line.slice(1).map((end, index) => toSegment(point, line[index], end)));
-    expect(curve.length).toBeGreaterThan(0);
-    expect(Math.max(...points.map((point) => toPolyline(point, curve))), "a sample is off the refit").toBeLessThanOrEqual(toleranceWorld);
-    // Three samples up to 75 pt apart leave the pen's path between them unknown, so only the samples bound the refit there.
-    if (points.length > 3) {
-      expect(Math.max(...curve.map((point) => toPolyline(point, points))), "the refit leaves the stroke").toBeLessThanOrEqual(toleranceWorld);
-    }
+    let start = 0;
+    const runs = strokeRuns(samples, minAnchorSpacingWorld).map(({ end, straight }) => {
+      const run = { points: samples.slice(start, end + 1), straight };
+      start = end;
+      return run;
+    });
+    const refit = refitCurveRuns(runs, { toleranceWorld: first!.toleranceWorld, ends: {}, minAnchorSpacingWorld, smoothJoints: true })!;
+    expect(refit.match(/controls/gu)!.length).toBeLessThan(samples.length - 1);
+    expect(refitError(samples, refit)).toBeLessThanOrEqual(error + 0.3);
+  });
+
+  it("measures the refit's error in both directions", () => {
+    const line = [wp(0, 0), wp(cm(1), 0)];
+    const straight = "\\draw (0,0) .. controls (0.3,0) and (0.6,0) .. (1,0);";
+    expect(refitError(line, straight)).toBeCloseTo(0, 6);
+    expect(refitError([...line, wp(cm(1), cm(1))], straight)).toBeCloseTo(cm(1), 6);
+    expect(refitError(line, "\\draw (0,0) .. controls (0,1) and (1,1) .. (1,0);")).toBeCloseTo(cm(0.75), 6);
   });
 
   it("converts Catmull-Rom points into cubic Bezier segments", () => {

@@ -69,7 +69,7 @@ import { APP_MENU_COMMAND_IDS, type AppMenuCommandId } from "../../app-menu";
 import { buildCanvasContextMenuDefinition } from "../../context-menu";
 import { getSharedEditAnalysisSession,getSharedEditAnalysisView } from "../../edit-analysis-manager";
 import { getActiveEditorPlatform } from "../../platform/current";
-import { DEFAULT_PEN_WIDTH_PT, GRID_SIZE_MINOR_TARGET_PX, activeSnapRules } from "../../settings/types";
+import { DEFAULT_PEN_WIDTH_PT, DEFAULT_SETTINGS, GRID_SIZE_MINOR_TARGET_PX, activeSnapRules } from "../../settings/types";
 import { useSettingsStore } from "../../settings/useSettingsStore";
 import { buildSnapshotEditSourceFingerprint } from "../../source-identity";
 import { useEditorStore } from "../../store/store";
@@ -92,6 +92,8 @@ import {
 appendFreehandToolPoint,
 simplifyFreehandPoints,
 sampleSelectedCurvePath,
+firstStrokeRefit,
+strokeRuns,
 refitCurveRuns,
 authoredCurvePath,
 editAuthoredCurveNodes,
@@ -838,6 +840,10 @@ function smoothFreehandPoints(points: readonly WorldPoint[], units: number): Wor
   return smoothPolyline(points, units).map((point) => makeWorldPoint(pt(point.x), pt(point.y)));
 }
 
+function refitAnchorSpacing(zoom: number): number {
+  return 12 / Math.max(zoom, 0.01);
+}
+
 function refitRefinement(offer: FreehandResultOffer, toleranceUnits: number, smoothing: number): FreehandInterpretation | null {
   const toleranceWorld = toleranceUnits * PT_PER_CM;
   const ends = offer.originalStroke ? offer.originalStroke.ends : offer.curve.ends;
@@ -848,13 +854,25 @@ function refitRefinement(offer: FreehandResultOffer, toleranceUnits: number, smo
     return { points, straight: run.straight };
   });
   const fit = refitCurveRuns(runs, { toleranceWorld, ends: ends ?? {}, smoothJoints: offer.curve.autoSmooth,
-    minAnchorSpacingWorld: 12 / Math.max(offer.zoom, 0.01) });
+    minAnchorSpacingWorld: refitAnchorSpacing(offer.zoom) });
   if (!fit) return null;
   return { source: fit.replace(/^\\draw/u, offer.curve.prefix), rawSource: offer.rawSource, kind: "curve" };
 }
 
 function fittedSegments(source: string): number {
   return (source.match(/\.\.\s+controls\b|--/gu) ?? []).length;
+}
+
+function firstRefit(offer: FreehandResultOffer, segments: number): { interpretation: FreehandInterpretation; toleranceUnits: number } | null {
+  // The Pen's setting 0 draws every sample. It does not turn the Simplify command off.
+  const set = offer.toleranceUnits || DEFAULT_SETTINGS.canvas.freehandSimplificationUnits;
+  const first = firstStrokeRefit(offer.draft.points, { toleranceWorld: set * PT_PER_CM,
+    leastToleranceWorld: SIMPLIFY_MIN_TOLERANCE_UNITS * PT_PER_CM, segments,
+    minAnchorSpacingWorld: refitAnchorSpacing(offer.zoom), smoothJoints: offer.curve.autoSmooth });
+  if (!first) return null;
+  const toleranceUnits = first.toleranceWorld / PT_PER_CM;
+  const interpretation = refitRefinement(offer, toleranceUnits, offer.smoothing);
+  return interpretation && { interpretation, toleranceUnits };
 }
 
 function simplerRefit(offer: FreehandResultOffer, fromUnits: number, segments: number): { interpretation: FreehandInterpretation; toleranceUnits: number } | null {
@@ -2830,17 +2848,22 @@ export const CanvasPanel = memo(function CanvasPanel({
     const ink = selectedOriginal?.stroke ?? null;
     const rawWorldPoints = ink ? ink.samples.map((sample) => makeWorldPoint(pt(sample.x), pt(sample.y))) : simplifiableCurve.drawn;
     const current = useEditorStore.getState();
+    const points = rawWorldPoints.map((point) => applyMatrix(inverse, point));
+    const minAnchorSpacingWorld = refitAnchorSpacing(canvasTransform.scale);
     const offer: FreehandResultOffer = {
-      draft: { points: rawWorldPoints.map((point) => applyMatrix(inverse, point)), minSampleDistanceWorld: 0 },
+      draft: { points, minSampleDistanceWorld: 0 },
       interpretation: { source: original, rawSource: original, kind: "curve" },
       curve: { prefix, autoSmooth: autoSmoothNodes, ends: authoredCurveEnds(original),
-        runs: ink ? [{ end: rawWorldPoints.length - 1, straight: false }] : simplifiableCurve.runs },
+        runs: ink ? strokeRuns(points, minAnchorSpacingWorld) : simplifiableCurve.runs },
       rawSource: original, originalStroke: ink, baselineDrawing: original, rawWorldPoints,
       strokeId: simplifiableCurve.path.sourceRef.sourceId, documentId: current.activeDocumentId, baseSource: current.source,
       smoothing: 0, from, toleranceUnits: simplificationUnits, zoom: canvasTransform.scale, strokeColor: creationStrokeColor,
       sourceRevision: current.sourceRevision
     };
-    const simpler = simplerRefit(offer, simplificationUnits, simplifiableCurve.segments);
+    // A stroke still drawn through its samples gets its first refit; a curve gets a simpler one on each use.
+    const simpler = ink && !/\.\.\s+controls\b/u.test(original)
+      ? firstRefit(offer, simplifiableCurve.segments)
+      : simplerRefit(offer, simplificationUnits, simplifiableCurve.segments);
     if (!simpler) { setWarning("This curve is already as simple as Simplify can make it."); return; }
     setWarning(null);
     showFreehandPreview(offer, simpler.interpretation, simpler.toleranceUnits, 0);
