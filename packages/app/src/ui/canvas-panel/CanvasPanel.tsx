@@ -108,6 +108,7 @@ import { OCCUPIED_INSETS_EVENT, occupiedInsets } from "./occupied-insets";
 import { isFingerContact, POINT_HOLD_SLOP_PX, POINT_TARGET_RADIUS_PX, resolvePointTarget, whenTapped, type PointTargetMark } from "./point-target";
 import freehandPopupCss from "./FreehandResultPopup.module.css";
 import { SelectionStrip, type StripEntry } from "./SelectionStrip";
+import { placeFreehandPopup } from "./freehand-popup-place";
 import { placeSelectionStrip, strokeSamples, type StripBlocker } from "./selection-strip-place";
 import { ALIGN_ITEMS, DISTRIBUTE_ITEMS, OBJECT_MENU_MORE_ITEMS } from "../../context-menu/canvas-context-menu";
 import {
@@ -5057,17 +5058,16 @@ export const CanvasPanel = memo(function CanvasPanel({
     }));
     const stroke = { left: Math.min(...screen.map((p) => p.x)), right: Math.max(...screen.map((p) => p.x)), top: Math.min(...screen.map((p) => p.y)), bottom: Math.max(...screen.map((p) => p.y)) };
     const insets = occupiedInsets();
-    const top = Math.max(viewport.top, insets.top) + 12;
-    const maxHeight = Math.max(0, Math.min(viewport.bottom, window.innerHeight - insets.bottom) - 12 - top);
-    const { width } = freehandPopupSize;
-    const height = Math.min(freehandPopupSize.height, maxHeight);
-    const leading = Math.max(viewport.left, insets.left) + 12;
-    const trailing = Math.min(viewport.right, window.innerWidth - insets.right) - 12 - width;
-    const bottom = top + maxHeight - height;
-    const corners = [{ left: leading, top: bottom }, { left: trailing, top: bottom }, { left: trailing, top }, { left: leading, top }];
-    const corner = corners.find((candidate) =>
-      candidate.left + width <= stroke.left || candidate.left >= stroke.right || candidate.top + height <= stroke.top || candidate.top >= stroke.bottom) ?? corners[0];
-    return { ...corner, maxHeight };
+    return placeFreehandPopup({
+      area: {
+        left: Math.max(viewport.left, insets.left) + 12,
+        top: Math.max(viewport.top, insets.top) + 12,
+        right: Math.min(viewport.right, window.innerWidth - insets.right) - 12,
+        bottom: Math.min(viewport.bottom, window.innerHeight - insets.bottom) - 12
+      },
+      stroke,
+      size: freehandPopupSize
+    });
   })();
   const [selectionControlHeights, setSelectionControlHeights] = useState<ReadonlyMap<number, number>>(new Map());
   const [selectionControlRowWidth, setSelectionControlRowWidth] = useState<number | null>(null);
