@@ -122,7 +122,6 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
   const updateToolbarSettings = useSettingsStore((s) => s.updateToolbarSettings);
   const updateCanvasSettings = useSettingsStore((s) => s.updateCanvasSettings);
   const [openPopupMode, setOpenPopupMode] = useState<ToolMode | null>(null);
-  const [exactColor, setExactColor] = useState("");
   const [geometryPage, setGeometryPage] = useState<"families" | "shape" | "matrix">("families");
   const geometryVariant = { circle: settings.toolbar.circleConstruction, arc: settings.toolbar.arcConstruction };
   const activeGeometry = geometryChoiceFor(toolMode, geometryVariant);
@@ -159,12 +158,11 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
   const [menu, setMenu] = useState<RailMenu | null>(null);
   const [editingPresets, setEditingPresets] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const closeMenu = useCallback(() => { setMenu(null); setExactColor(""); setEditingPresets(false); setMoreOpen(false); }, []);
+  const closeMenu = useCallback(() => { setMenu(null); setEditingPresets(false); setMoreOpen(false); }, []);
   const [lastTextKind, setLastTextKind] = useState<"text" | "equation">("text");
   const [penWidthDraft, setPenWidthDraft] = useState<string | null>(null);
   useEffect(() => {
     setMenu((current) => (current?.kind === "tool" && current.tool === activeTool ? current : null));
-    setExactColor("");
     setEditingPresets(false);
   }, [activeTool]);
   const toolHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -417,7 +415,6 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
   const tapPreset = (index: number) => {
     if (!presetTool) return;
     if (index === activePresetIndex) {
-      setExactColor("");
       setMenu((current) => current?.kind === "colour" && current.index === index ? null : { kind: "colour", index });
       return;
     }
@@ -429,7 +426,6 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
     if (!presetTool || presets.length >= MAX_PRESETS) return;
     const colours = [...presets, presets[activePresetIndex]];
     setPresets(presetTool, colours, colours.length - 1);
-    setExactColor("");
     setMenu({ kind: "colour", index: colours.length - 1 });
   };
   const editPreset = (index: number, value: string) => {
@@ -456,13 +452,6 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
     return <ToolbarPopupSection>
       <ColorPicker ariaLabel={`Colour ${index + 1}`} value={colour} syntaxValue={colour} allowNone={presetTool === "fill"}
         namedColorSwatches={projectNamedColorSwatches} onChange={(value) => { editPreset(index, value); }} />
-      <form className={css.exactColorForm} onSubmit={(event) => {
-        event.preventDefault();
-        if (exactColor.trim()) { editPreset(index, exactColor.trim()); setExactColor(""); }
-      }}>
-        <label>Exact xcolor <input type="text" value={exactColor} placeholder={colour} onChange={(event) => { setExactColor(event.currentTarget.value); }} /></label>
-        <button type="submit">Apply exact color</button>
-      </form>
       <div className={css.presetActions}>
         <button type="button" aria-pressed={editingPresets} onClick={() => { setEditingPresets((current) => !current); }}>Edit</button>
         {editingPresets ? <>
@@ -604,14 +593,12 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
   const openToolOptions = (tool: DrawingTool) => {
     if (tool !== activeTool) activateTool(tool);
     setGeometryPage("families");
-    setExactColor("");
     setMenu({ kind: "tool", tool });
   };
 
   const tapTool = (tool: DrawingTool) => {
     if (tool === activeTool) {
       setGeometryPage("families");
-      setExactColor("");
       setMenu((current) =>
         current?.kind === "tool" && current.tool === tool ? null : { kind: "tool", tool });
       return;

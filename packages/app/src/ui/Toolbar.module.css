@@ -135,10 +135,7 @@
   opacity: .68;
 }
 .colorSwatch { width: 22px; height: 22px; display: block; border: 1px solid var(--border); border-radius: 5px; }
-.exactColorForm button, .exactColorForm input, .presetActions button, .menuActions button { min-height: 44px; }
-.exactColorForm { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: end; }
-.exactColorForm label { display: flex; flex: 1 1 150px; flex-direction: column; gap: 4px; }
-.exactColorForm input { min-width: 0; width: 100%; box-sizing: border-box; }
+.presetActions button, .menuActions button { min-height: 44px; }
 .presetActions, .menuActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .menuField { display: grid; grid-template-columns: auto 1fr 72px; gap: 8px; align-items: center; min-height: 44px; }
 .menuField input[type="number"] { min-height: 44px; box-sizing: border-box; width: 100%; }
