@@ -6,10 +6,12 @@ import {
   createFreehandToolDraft,
   generateFreehandToolSource,
   interpretFreehandToolSource,
+  refitCurveRuns,
   resolveFreehandPreviewSegments,
   simplifyFreehandPoints
 } from "../../packages/app/src/ui/canvas-panel/freehand-tool.js";
 import { wp } from "../coords-helpers.js";
+import { geometryTraces } from "./geometry-traces.js";
 
 const cm = (value: number): number => value * PT_PER_CM;
 
@@ -35,6 +37,34 @@ describe("freehand-tool", () => {
     expect(simplified[0]).toEqual(points[0]);
     expect(simplified[simplified.length - 1]).toEqual(points[points.length - 1]);
     expect(simplified.length).toBeLessThan(points.length);
+  });
+
+  it.each(geometryTraces)("refits $name within the simplification tolerance", ({ points }) => {
+    const toleranceWorld = cm(0.25);
+    const refit = refitCurveRuns([{ points: points.map(([x, y]) => wp(x, y)), straight: false }],
+      { toleranceWorld, ends: {}, minAnchorSpacingWorld: 0, smoothJoints: true })!;
+    const anchors = [...refit.matchAll(/\((-?[\d.]+),(-?[\d.]+)\)/gu)].map((match) => [cm(Number(match[1])), cm(Number(match[2]))]);
+    const curve: number[][] = [];
+    for (let i = 0; i + 3 < anchors.length; i += 3) {
+      for (let step = 0; step <= 100; step += 1) {
+        const v = step / 100, w = 1 - v;
+        curve.push([0, 1].map((axis) => w ** 3 * anchors[i][axis] + 3 * w * w * v * anchors[i + 1][axis] +
+          3 * w * v * v * anchors[i + 2][axis] + v ** 3 * anchors[i + 3][axis]));
+      }
+    }
+    const toSegment = ([x, y]: number[], [ax, ay]: number[], [bx, by]: number[]) => {
+      const dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+    };
+    const toPolyline = (point: number[], line: readonly number[][]) =>
+      Math.min(...line.slice(1).map((end, index) => toSegment(point, line[index], end)));
+    expect(curve.length).toBeGreaterThan(0);
+    expect(Math.max(...points.map((point) => toPolyline(point, curve))), "a sample is off the refit").toBeLessThanOrEqual(toleranceWorld);
+    // Three samples up to 75 pt apart leave the pen's path between them unknown, so only the samples bound the refit there.
+    if (points.length > 3) {
+      expect(Math.max(...curve.map((point) => toPolyline(point, points))), "the refit leaves the stroke").toBeLessThanOrEqual(toleranceWorld);
+    }
   });
 
   it("converts Catmull-Rom points into cubic Bezier segments", () => {
