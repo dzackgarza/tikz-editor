@@ -50,6 +50,7 @@ import type {
   TextEditingSession,
   ValueSetter
 } from "./types";
+import { isSelectingTool } from "../tool-config";
 
 export type UseCanvasKeyboardClipboardArgs = {
   contextMenuState: CanvasContextMenuState | null;
@@ -209,7 +210,7 @@ export function useCanvasKeyboardClipboard(args: UseCanvasKeyboardClipboardArgs)
           return;
         }
 
-        if (toolMode !== "select") {
+        if (!isSelectingTool(toolMode)) {
           dispatch({ type: "SET_TOOL_MODE", mode: "select" });
           setToolDraft(null);
           setBezierBendDraft(null);

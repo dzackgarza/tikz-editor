@@ -12,6 +12,7 @@ import { createSourceRenderOffsetMap } from "./text-offset-map";
 import { applyTextMeasureFont, createVisualTextLayout, resolveVisualLineLeft } from "./text-visual-layout";
 import type { CanvasSnapshot, EditableTextTarget, StateSetter, TextEditingSession, TextSelectionOverlay, TextSelectionOverlayBox } from "./types";
 import type { CanvasTextEditAction } from "./canvas-text-edit-machine";
+import { isSelectingTool } from "../tool-config";
 
 export type UseCanvasTextEditingEffectsArgs = {
   toolMode: ToolMode;
@@ -248,7 +249,7 @@ export function useCanvasTextEditingEffects(args: UseCanvasTextEditingEffectsArg
   } = args;
 
   useEffect(() => {
-    if (toolMode === "select" || toolMode === "addNode" || !textEditingSession) {
+    if (isSelectingTool(toolMode) || toolMode === "addNode" || !textEditingSession) {
       return;
     }
     dispatchCanvasTextEditAction({ type: "session_close" });

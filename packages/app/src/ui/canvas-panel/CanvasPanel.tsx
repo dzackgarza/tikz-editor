@@ -204,6 +204,7 @@ import {
 formatEquationText,
 type EquationNodeTarget
 } from "../equation-utils";
+import { isSelectingTool } from "../tool-config";
 
 type TextEditCaretOverlay = {
   left: number;
@@ -3057,7 +3058,7 @@ export const CanvasPanel = memo(function CanvasPanel({
 
   const editableTextRegionKeys = useMemo(() => {
     const keys = new Set<string>();
-    if (toolMode !== "select") {
+    if (!isSelectingTool(toolMode)) {
       return keys;
     }
     for (const region of hitRegions) {
@@ -3980,7 +3981,7 @@ export const CanvasPanel = memo(function CanvasPanel({
     const down = (event: PointerEvent) => {
       const alreadyPressed = pending !== null;
       cancel();
-      if (alreadyPressed || event.pointerType !== "touch" || toolMode !== "select") return;
+      if (alreadyPressed || event.pointerType !== "touch" || !isSelectingTool(toolMode)) return;
       const element = event.target instanceof Element ? event.target.closest("[data-source-id], [data-hit-region-target-id]") : null;
       const sourceId = element?.getAttribute("data-source-id") ?? element?.getAttribute("data-hit-region-target-id") ?? null;
       const x = event.clientX, y = event.clientY;
@@ -4204,7 +4205,7 @@ export const CanvasPanel = memo(function CanvasPanel({
       if (settled.source !== source) { event.preventDefault(); event.stopPropagation(); return; }
     }
     if (toolMode !== "erase" || event.button !== 0) {
-      if ((toolMode === "select" || toolMode === "lasso") && heldSelection) {
+      if (isSelectingTool(toolMode) && heldSelection) {
         const target = event.target instanceof Element ? event.target.closest("[data-source-id], [data-hit-region-target-id]") : null;
         const sourceId = target?.getAttribute("data-source-id") ?? target?.getAttribute("data-hit-region-target-id");
         const blocked = target === null ? event.pointerType !== "touch" : !(sourceId && heldSelection.has(sourceId));
@@ -4323,7 +4324,7 @@ export const CanvasPanel = memo(function CanvasPanel({
   elementDoubleTapRef.current = elementDoubleTap;
   const pressElement = useCallback((event: ReactPointerEvent<SVGElement>, sourceId: string, region?: HitRegion) => {
     onElementPointerDown(event, sourceId, region);
-    if (toolMode !== "select" || event.button !== 0) return;
+    if (!isSelectingTool(toolMode) || event.button !== 0) return;
     whenTapped(event, pointMoveHoldMs, (up) => {
       if (completesDoubleTap(`element:${sourceId}`, up)) elementDoubleTapRef.current(sourceId, makeClientPoint(px(up.clientX), px(up.clientY)));
     });
@@ -4618,7 +4619,7 @@ export const CanvasPanel = memo(function CanvasPanel({
   });
 
   useEffect(() => {
-    if (toolMode === "select") {
+    if (isSelectingTool(toolMode)) {
       setFreehandDraft(null);
       setPathSegmentDraft(null);
       setToolDraft(null);
@@ -4998,7 +4999,7 @@ export const CanvasPanel = memo(function CanvasPanel({
     { kind: "action", label: "Restore Original Stroke", icon: RiHistoryLine, run: () => { restoreOriginalStroke(selectedOriginalKey); } }
   ] : [];
   const refinementOriginalKey = freehandResultOffer?.originalStroke?.key ?? null;
-  const selectionControlsShown = toolMode === "select" || toolMode === "lasso";
+  const selectionControlsShown = isSelectingTool(toolMode);
   const selectionStrip = ((): StripEntry[] | null => {
     if (!selectionControlsShown || selectedElementIds.size === 0 || freehandResultOffer) return null;
     const commandAction = (label: string, icon: RemixiconComponentType, id: AppMenuCommandId): StripEntry[] =>
@@ -5146,9 +5147,9 @@ export const CanvasPanel = memo(function CanvasPanel({
   }, [dispatch, pointHold, pointMoveHoldMs, setFreehandDraft]);
 
   const pointTargetMark = ((): PointTargetMark | null => {
-    if (toolMode === "lasso" || toolMode === "erase" || toolMode === "addBucket") return null;
+    if (toolMode === "erase" || toolMode === "addBucket") return null;
     const drag = dragRef.current;
-    if (toolMode === "select") {
+    if (isSelectingTool(toolMode)) {
       if (drag?.kind === "handle" && drag.fromPenHold) return { world: drag.lastKnownWorld, state: "move", holdMs: pointMoveHoldMs };
       const holds = drag?.kind === "element" && drag.pointerId === pointHold?.pointerId && drag.lastAppliedTotalDelta.x === 0 && drag.lastAppliedTotalDelta.y === 0;
       return holds && pointHold?.target ? { world: pointHold.target, state: "hold", holdMs: pointMoveHoldMs } : null;
@@ -5268,7 +5269,7 @@ export const CanvasPanel = memo(function CanvasPanel({
               source: settled.source, revision: settled.sourceRevision, documentId: settled.activeDocumentId, tool: "addFreehand" };
             event.preventDefault(); event.stopPropagation(); return;
           }
-          if ((toolMode === "select" || toolMode === "lasso") && heldSelection && event.target === event.currentTarget && event.pointerType !== "touch") {
+          if (isSelectingTool(toolMode) && heldSelection && event.target === event.currentTarget && event.pointerType !== "touch") {
             event.preventDefault();
             setSelectedNodeIndices(new Set());
             return;

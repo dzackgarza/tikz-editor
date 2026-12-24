@@ -23,6 +23,7 @@ import { useSettingsStore } from "../../settings/useSettingsStore";
 import { buildAnchoredGridPreviewLines } from "./panel-helpers";
 import type { ArcDraft, TapDraft, CanvasSnapshot, DragState, FreehandToolDraft, PathToolDraft, PendingBezier } from "./types";
 import type { ToolPreview } from "./overlays";
+import { isSelectingTool } from "../tool-config";
 
 const TOOL_PREVIEW_CIRCLE_RADIUS_PT = 0.8 * PT_PER_CM;
 const TOOL_PREVIEW_GRID_STEP_PT = PT_PER_CM;
@@ -74,7 +75,7 @@ export function useCanvasDerivedState(args: UseCanvasDerivedStateArgs) {
   const penSmoothing = useSettingsStore((state) => state.settings.toolbar.penSmoothing);
 
   const toolPreview = useMemo((): ToolPreview | null => {
-    if (!svgResult || toolMode === "select") {
+    if (!svgResult || isSelectingTool(toolMode)) {
       return null;
     }
 

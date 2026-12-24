@@ -54,6 +54,7 @@ import {
   resizeCursorForRole,
   sourceHasSingleResizablePathShape
 } from "./panel-helpers";
+import { isSelectingTool } from "../tool-config";
 
 export type UseCanvasSelectionDerivedStateArgs = {
   snapshot: Pick<CanvasSnapshot, "source" | "editHandles" | "scene" | "parseResult" | "semanticResult">;
@@ -658,7 +659,7 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
         ? (selectedElementIds.values().next().value ?? null)
         : null;
     const rotateHandleSourceId =
-      toolMode === "select" &&
+      isSelectingTool(toolMode) &&
       singleSelectedSourceId &&
       resizeHandleSourceIds.has(singleSelectedSourceId) &&
       !fitNodeSourceIds.has(singleSelectedSourceId) &&
@@ -692,7 +693,7 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
       });
     }
 
-    const groupScale = toolMode === "select" && selectedElementIds.size >= 2;
+    const groupScale = isSelectingTool(toolMode) && selectedElementIds.size >= 2;
     if (groupScale && snapshot.scene) {
       const boundsBySource = collectSourceWorldBounds(snapshot.scene.elements);
       const selected = [...selectedElementIds].flatMap((id) => { const bounds = boundsBySource.get(id); return bounds ? [bounds] : []; });
@@ -729,7 +730,7 @@ export function useCanvasSelectionDerivedState(args: UseCanvasSelectionDerivedSt
       }
     }
 
-    const shearSourceId = toolMode === "select" && frameMode === "rotate-shear" && selectedElementIds.size === 1
+    const shearSourceId = isSelectingTool(toolMode) && frameMode === "rotate-shear" && selectedElementIds.size === 1
       ? (selectedElementIds.values().next().value ?? null)
       : null;
     if (shearSourceId && snapshot.scene) {

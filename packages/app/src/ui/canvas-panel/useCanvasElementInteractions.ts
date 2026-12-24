@@ -27,6 +27,7 @@ import type {
 } from "./types";
 import type { HitRegion } from "./hit-regions";
 import { resolveEquationNodeTarget, type EquationNodeTarget } from "../equation-utils";
+import { isSelectingTool } from "../tool-config";
 
 export type UseCanvasElementInteractionsArgs = {
   svgResult: CanvasSnapshot["svg"];
@@ -401,7 +402,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
         onBucketFillRegion(region);
         return;
       }
-      if (toolMode !== "select") return;
+      if (!isSelectingTool(toolMode)) return;
       const additiveSelection = event.shiftKey || event.ctrlKey || event.metaKey;
       const clientPoint = clientPointFromEvent(event);
       const hitSourceId = typeof region?.sourceId === "string" ? region.sourceId : targetId;
@@ -606,7 +607,7 @@ export function useCanvasElementInteractions(args: UseCanvasElementInteractionsA
 
   const onElementDoubleClick = useCallback(
     (event: ReactMouseEvent<SVGElement>, targetId: string, region?: HitRegion) => {
-      if (toolMode !== "select") return;
+      if (!isSelectingTool(toolMode)) return;
 
       const sourceId = typeof region?.sourceId === "string" ? region.sourceId : targetId;
       const textTarget = resolveEditableTextTarget(targetId, region);

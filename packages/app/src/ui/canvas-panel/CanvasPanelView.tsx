@@ -60,6 +60,7 @@ import type { GuideOrientation } from "./types";
 import type { HitRegion } from "./hit-regions";
 import type { CurveControlLine } from "./curve-controls";
 import css from "./CanvasPanel.module.css";
+import { isSelectingTool } from "../tool-config";
 
 const MAGNIFIER_DIAMETER_PX = 300;
 const MAGNIFIER_SCALE = 2.25;
@@ -358,8 +359,8 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
     magnifierState
   } = props;
 
-  const viewportCursorClass = toolMode === "magnify" ? css.viewportMagnify : toolMode === "select" ? "" : css.viewportTool;
-  const interactionCursorClass = toolMode === "magnify" ? css.interactionLayerMagnify : toolMode === "select" ? "" : css.interactionLayerTool;
+  const viewportCursorClass = toolMode === "magnify" ? css.viewportMagnify : isSelectingTool(toolMode) ? "" : css.viewportTool;
+  const interactionCursorClass = toolMode === "magnify" ? css.interactionLayerMagnify : isSelectingTool(toolMode) ? "" : css.interactionLayerTool;
   const magnifierRadius = MAGNIFIER_DIAMETER_PX / 2;
   const magnifierVisible = toolMode === "magnify" && magnifierState != null && svgResult != null && viewportSize.width > 0 && viewportSize.height > 0;
   const magnifierLeft = magnifierVisible
@@ -768,7 +769,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
 
                 <StrokeHighlightLayer hitRegions={hitRegions} selectedIds={selectedElementIds} hoveredId={hoveredElementId} />
 
-                <g pointerEvents={toolMode === "lasso" ? "none" : undefined}><HitRegionLayer
+                <HitRegionLayer
                   hitRegions={hitRegions}
                   hoveredElementId={hoveredElementId}
                   toolMode={toolMode}
@@ -779,7 +780,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                   onElementContextMenu={onElementContextMenu}
                   onElementDoubleClick={onElementDoubleClick}
                   onHoverChange={onHoverChange}
-                /></g>
+                />
 
                 <NodePositionLinkOverlay
                   links={nodePositionLinks}
@@ -847,7 +848,7 @@ export function CanvasPanelView(props: CanvasPanelViewProps) {
                     points={transformPreview.map((point) => `${fmt(point.x)},${fmt(point.y)}`).join(" ")} strokeWidth={selectionStrokeWidth} />
                 )}
 
-                {toolMode === "select" && (
+                {isSelectingTool(toolMode) && (
                   <HandleOverlay
                     handleDisplays={handleDisplays}
                     selectedNodeHandleIds={selectedNodeHandleIds}

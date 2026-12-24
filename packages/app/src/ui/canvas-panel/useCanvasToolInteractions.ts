@@ -15,7 +15,7 @@ import { resolvePathEndpointSnap } from "./path-endpoint-snap";
 import { resolveLabelHostSnap } from "./label-host-snap";
 import { DEFAULT_NODE_TEXT } from "tikz-editor/edit/element-templates";
 import { createFreehandToolDraft } from "./freehand-tool";
-import { isToolCreateMode } from "../tool-config";
+import { isSelectingTool, isToolCreateMode } from "../tool-config";
 import { continueArcSweep, formatTooltipCoordinateRows, nodeAnchorTargetLabel, withSnapTarget } from "./interaction-helpers";
 import { arcTargetLines, arcToolRules, resolveArcToolPoint } from "./arc-tool";
 import type { MatrixCellAnchorHint } from "./endpoint-anchor-snap";
@@ -276,7 +276,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         suppressNextBackgroundClickRef.current = false;
         return;
       }
-      if ((toolMode !== "select" && toolMode !== "lasso") || event.target !== event.currentTarget) {
+      if (!isSelectingTool(toolMode) || event.target !== event.currentTarget) {
         return;
       }
       if (event.shiftKey || event.ctrlKey || event.metaKey) {
@@ -446,7 +446,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       }
 
       const canPan = event.button === 1 || (event.button === 0 && event.altKey) ||
-        (event.pointerType === "touch" && toolMode !== "select" && toolMode !== "lasso");
+        (event.pointerType === "touch" && !isSelectingTool(toolMode));
       if (canPan) {
         const clientPoint = makeClientPoint(px(event.clientX), px(event.clientY));
         setDragState({
@@ -459,7 +459,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         return;
       }
 
-      if (event.button === 0 && toolMode !== "select" && toolMode !== "lasso" && toolMode !== "erase") {
+      if (event.button === 0 && !isSelectingTool(toolMode) && toolMode !== "erase") {
         const clientPoint = makeClientPoint(px(event.clientX), px(event.clientY));
         const world = clientToWorldPoint(clientPoint, interactionSvgRef.current, svgResult.viewBox);
         if (!world) {
@@ -802,7 +802,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
         return;
       }
 
-      if ((toolMode === "select" || toolMode === "lasso") && event.button === 0 && event.target === event.currentTarget) {
+      if (isSelectingTool(toolMode) && event.button === 0 && event.target === event.currentTarget) {
         if (event.pointerType === "touch") {
           const pending = pendingTouchViewportRef.current;
           if (!event.isPrimary || (pending && pending.pointerId !== event.pointerId)) {
@@ -903,7 +903,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       if (event.button !== 0 || event.target !== event.currentTarget) {
         return;
       }
-      if (toolMode !== "select" && toolMode !== "lasso") {
+      if (!isSelectingTool(toolMode)) {
         if (toolMode !== "magnify") {
           onInteractionPointerDown(event as unknown as ReactPointerEvent<SVGSVGElement>);
         }
@@ -921,7 +921,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
 
   const onInteractionPointerMove = useCallback(
     (event: ReactPointerEvent<SVGSVGElement>) => {
-      if (!svgResult || toolMode === "select") {
+      if (!svgResult || isSelectingTool(toolMode)) {
         setNodeAnchorOverlay(null);
         setDragTooltip(null);
         return;
@@ -1126,7 +1126,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
       }
       return;
     }
-    if (toolMode === "select" || toolDraft || bezierBendDraft || pathSegmentDraft || freehandDraft) {
+    if (isSelectingTool(toolMode) || toolDraft || bezierBendDraft || pathSegmentDraft || freehandDraft) {
       return;
     }
     setNodeAnchorOverlay(null);
@@ -1137,7 +1137,7 @@ export function useCanvasToolInteractions(args: UseCanvasToolInteractionsArgs) {
 
   const onInteractionPointerEnter = useCallback(
     (event: ReactPointerEvent<SVGSVGElement>) => {
-      if (!svgResult || toolMode === "select") {
+      if (!svgResult || isSelectingTool(toolMode)) {
         setNodeAnchorOverlay(null);
         setDragTooltip(null);
         return;

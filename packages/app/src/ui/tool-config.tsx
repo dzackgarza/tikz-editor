@@ -390,8 +390,14 @@ export function isCreationToolMode(mode: ToolMode): boolean {
   return mode === "addArc" || mode === "addPoint" || mode === "addImage" || TOOL_CREATE_MODE_SET.has(mode as ToolCreateMode);
 }
 
+const SELECTING_TOOLS: ReadonlySet<ToolMode> = new Set(["select", "lasso"]);
+
+export function isSelectingTool(mode: ToolMode): boolean {
+  return SELECTING_TOOLS.has(mode);
+}
+
 export function toolSupportsStroke(mode: ToolMode): boolean {
-  return mode !== "select" && mode !== "lasso" && mode !== "erase" && mode !== "magnify" && mode !== "addBucket" && mode !== "addMatrix";
+  return !isSelectingTool(mode) && mode !== "erase" && mode !== "magnify" && mode !== "addBucket" && mode !== "addMatrix";
 }
 
 export function toolSupportsFill(mode: ToolMode): boolean {

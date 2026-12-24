@@ -20,6 +20,7 @@ import css from "./CanvasPanel.module.css";
 import { useSettingsStore } from "../../settings/useSettingsStore";
 import { useEditorStore } from "../../store/store";
 import { cssColorForToken } from "../ColorPicker";
+import { isSelectingTool } from "../tool-config";
 
 const SNAP_GAP_ARROW_MARKER_ID = "snap-gap-arrow-marker";
 const TOOL_PREVIEW_NODE_RADIUS_PX = 12;
@@ -779,7 +780,7 @@ export function HitRegionLayer({
           cursorByTargetId
             ? cursorOverride ?? "default"
           : toolMode === "erase" ? "crosshair"
-          : toolMode === "select"
+          : isSelectingTool(toolMode)
             ? region.shape === "rect" && region.matrixEdgeSelection
               ? region.matrixEdgeSelection.cursor
               : region.shape === "rect" && region.interactionMode === "move"
@@ -797,7 +798,7 @@ export function HitRegionLayer({
         const className = [css.hitRegion, isHovered ? css.hitRegionHovered : ""].filter(Boolean).join(" ");
         const bucketUsesFillHitArea = toolMode === "addBucket" && shouldUseBucketFillHitArea(region);
         const pointerEvents =
-          toolMode === "select" || toolMode === "erase"
+          isSelectingTool(toolMode) || toolMode === "erase"
             ? region.pointerMode === "stroke"
               ? "stroke"
               : region.shape === "rect"
@@ -816,7 +817,7 @@ export function HitRegionLayer({
               : "none";
 
         const onEnter = () => {
-          if (toolMode === "select" || toolMode === "erase") {
+          if (isSelectingTool(toolMode) || toolMode === "erase") {
             onHoverChange(region.targetId);
             return;
           }
@@ -825,7 +826,7 @@ export function HitRegionLayer({
           }
         };
         const onLeave = () => {
-          if (toolMode === "select" || toolMode === "erase" || toolMode === "addBucket") onHoverChange(null);
+          if (isSelectingTool(toolMode) || toolMode === "erase" || toolMode === "addBucket") onHoverChange(null);
         };
 
         if (region.shape === "path") {
@@ -1084,7 +1085,7 @@ export function SelectionDragLayer({
   onElementContextMenu: (event: ReactMouseEvent<SVGElement>, sourceId: string, region?: HitRegion) => void;
   onElementDoubleClick: (event: ReactMouseEvent<SVGElement>, sourceId: string, region?: HitRegion) => void;
 }) {
-  if (toolMode !== "select" || selectionBoxes.length === 0) {
+  if (!isSelectingTool(toolMode) || selectionBoxes.length === 0) {
     return null;
   }
 

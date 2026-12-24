@@ -11,6 +11,7 @@ import { getToolCapabilityStatus } from "./capabilities";
 import { RenderedTooltip } from "./RenderedTooltip";
 import { SnapControl } from "./SnapControl";
 import {
+  isSelectingTool,
   TOOL_BUTTONS,
   EquationIcon,
   GEOMETRY_FAMILIES,
@@ -52,14 +53,13 @@ function dockAt(x: number, y: number): ToolbarDock {
   return "floating";
 }
 
-type DrawingTool = "select" | "lasso" | "pen" | "eraser" | "shapes" | "text" | "fill";
+type DrawingTool = "lasso" | "pen" | "eraser" | "shapes" | "text" | "fill";
 const DRAWING_TOOLS: readonly { tool: DrawingTool; label: string }[] = [
-  { tool: "select", label: "Select" }, { tool: "lasso", label: "Lasso" }, { tool: "pen", label: "Pen" }, { tool: "eraser", label: "Eraser" },
+  { tool: "lasso", label: "Lasso" }, { tool: "pen", label: "Pen" }, { tool: "eraser", label: "Eraser" },
   { tool: "shapes", label: "Shapes" }, { tool: "text", label: "Text" }, { tool: "fill", label: "Fill" }
 ];
 const TOOL_SHORTCUT_COMMAND: Readonly<Record<DrawingTool, AppMenuCommandId>> = {
-  select: APP_MENU_COMMAND_IDS.TOOL_SELECT,
-  lasso: APP_MENU_COMMAND_IDS.TOOL_LASSO,
+  lasso: APP_MENU_COMMAND_IDS.TOOL_SELECT,
   pen: APP_MENU_COMMAND_IDS.INSERT_FREEHAND,
   eraser: APP_MENU_COMMAND_IDS.TOOL_ERASER,
   shapes: APP_MENU_COMMAND_IDS.INSERT_SHAPE,
@@ -81,8 +81,7 @@ const TOOL_HOLD_MS = 420;
 const TOOL_HOLD_SLOP_PX = 8;
 
 function drawingToolFor(mode: ToolMode, geometry: GeometryChoice | null): DrawingTool | null {
-  if (mode === "select") return "select";
-  if (mode === "lasso") return "lasso";
+  if (isSelectingTool(mode)) return "lasso";
   if (mode === "addFreehand") return "pen";
   if (mode === "erase") return "eraser";
   if (mode === "addNode") return "text";
@@ -153,7 +152,7 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
   const [safeRect, setSafeRect] = useState<{ left: number; right: number; top: number; bottom: number } | null>(null);
 
   const activeTool = drawingToolFor(toolMode, activeGeometry);
-  const presetTool: PresetTool | null = activeTool === null || activeTool === "eraser" || activeTool === "select" ? null : activeTool;
+  const presetTool: PresetTool | null = activeTool === null || activeTool === "eraser" ? null : activeTool;
   const presets = presetTool ? settings.toolbar.presets[presetTool] : [];
   const activePresetIndex = presetTool ? settings.toolbar.activePreset[presetTool] : -1;
   const presetColour = presetTool ? presets[activePresetIndex] : undefined;
@@ -576,7 +575,6 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
 
   const renderToolMenu = (tool: DrawingTool) => {
     switch (tool) {
-      case "select": return <ToolbarPopupSection><div>Select objects on the canvas.</div></ToolbarPopupSection>;
       case "lasso": return <ToolbarPopupSection><ToolbarPopupChoiceList
         label="Selection shape"
         choices={LASSO_SHAPES}
@@ -593,8 +591,7 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
 
   const activateTool = (tool: DrawingTool) => {
     closeMenu();
-    if (tool === "select") dispatch({ type: "SET_TOOL_MODE", mode: "select" });
-    else if (tool === "lasso") dispatch({ type: "SET_TOOL_MODE", mode: "lasso" });
+    if (tool === "lasso") dispatch({ type: "SET_TOOL_MODE", mode: "select" });
     else if (tool === "pen") dispatch({ type: "SET_TOOL_MODE", mode: "addFreehand" });
     else if (tool === "eraser") dispatch({ type: "SET_TOOL_MODE", mode: "erase" });
     else if (tool === "fill") dispatch({ type: "SET_TOOL_MODE", mode: "addBucket" });
@@ -624,7 +621,6 @@ export function Toolbar({ updateChip = null, onInsertEquation }: ToolbarProps) {
 
   const toolIcon = (tool: DrawingTool) => {
     const iconFor = (mode: ToolMode) => TOOL_BUTTONS.find((button) => button.mode === mode)!.icon;
-    if (tool === "select") return iconFor("select");
     if (tool === "lasso") return iconFor("lasso");
     if (tool === "pen") return iconFor("addFreehand");
     if (tool === "eraser") return iconFor("erase");

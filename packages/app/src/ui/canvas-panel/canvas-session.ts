@@ -9,6 +9,7 @@ import { useSettingsStore } from "../../settings/useSettingsStore";
 import { useEditorStore } from "../../store/store";
 import type { ToolMode } from "../../store/types";
 import type { ArcDraft, FreehandResultOffer, PathToolDraft, PendingBezier, StateSetter, TapDraft } from "./types";
+import { isSelectingTool } from "../tool-config";
 
 export type ConstructionVariant = { circle: CircleConstruction; arc: ArcConstruction };
 
@@ -56,7 +57,6 @@ export function sameIds(left: ReadonlySet<string>, right: ReadonlySet<string>): 
 }
 
 const DRAWING_TOOLS: ReadonlySet<ToolMode> = new Set(["addFreehand", "erase", "addBucket", "magnify"]);
-const SELECTING_TOOLS: ReadonlySet<ToolMode> = new Set(["select", "lasso"]);
 
 export function offerIsCurrent(offer: FreehandResultOffer): boolean {
   const { activeDocumentId, sourceRevision } = useEditorStore.getState();
@@ -72,7 +72,7 @@ export const canvasSessionMachine = setup({
   },
   guards: {
     drawingTool: ({ context }) => DRAWING_TOOLS.has(context.tool),
-    selectingTool: ({ context }) => SELECTING_TOOLS.has(context.tool),
+    selectingTool: ({ context }) => isSelectingTool(context.tool),
     editsPoints: ({ context }) => context.curve.points.size > 0 || context.curve.touchMultiple
   },
   actions: {

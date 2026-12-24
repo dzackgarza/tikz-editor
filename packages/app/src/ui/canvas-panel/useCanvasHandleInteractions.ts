@@ -36,6 +36,7 @@ import type {
   StateSetter,
   ValueSetter
 } from "./types";
+import { isSelectingTool } from "../tool-config";
 
 export type UseCanvasHandleInteractionsArgs = {
   svgResult: CanvasSnapshot["svg"];
@@ -188,7 +189,7 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
 
   const onHandlePointerDown = useCallback(
     (event: ReactPointerEvent<SVGElement>, handle: EditHandle) => {
-      if (!svgResult || toolMode !== "select" || event.button !== 0) return;
+      if (!svgResult || !isSelectingTool(toolMode) || event.button !== 0) return;
       const additiveSelection = isAdditiveSelectionModifier(event);
 
       viewportRef.current?.focus({ preventScroll: true });
@@ -236,7 +237,7 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
 
   const onResizeHandlePointerDown = useCallback(
     (event: ReactPointerEvent<SVGElement>, sourceId: string, role: ResizeRole, cursor: string) => {
-      if (!svgResult || toolMode !== "select" || event.button !== 0) return;
+      if (!svgResult || !isSelectingTool(toolMode) || event.button !== 0) return;
       if (cursor === "not-allowed") {
         const reason = directManipulationDisabledReasonBySourceId?.get(sourceId);
         if (reason) {
@@ -415,7 +416,7 @@ export function useCanvasHandleInteractions(args: UseCanvasHandleInteractionsArg
       centerPivotWorld: WorldPoint,
       cursor: string
     ) => {
-      if (!svgResult || toolMode !== "select" || event.button !== 0) return;
+      if (!svgResult || !isSelectingTool(toolMode) || event.button !== 0) return;
       if (cursor === "not-allowed") {
         const reason = directManipulationDisabledReasonBySourceId?.get(sourceId);
         if (reason) {
