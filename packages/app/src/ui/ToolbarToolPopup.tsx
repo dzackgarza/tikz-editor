@@ -105,14 +105,17 @@ export function ToolbarToolPopup({
       return;
     }
 
+    // Escape is spent on the popup: the shortcuts of the canvas and the app would also leave the tool.
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
         onClose();
       }
     }
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => { window.removeEventListener("keydown", onKeyDown); };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => { window.removeEventListener("keydown", onKeyDown, true); };
   }, [onClose, open]);
 
   return (

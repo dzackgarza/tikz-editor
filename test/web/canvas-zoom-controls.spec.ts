@@ -78,4 +78,21 @@ describe("the canvas zoom controls", () => {
       expect(mocks.state.dispatch).toHaveBeenLastCalledWith(action);
     }
   });
+
+  it("spends Escape on its open menu, and leaves the next Escape to the shortcuts", async () => {
+    const shortcut = vi.fn<(event: KeyboardEvent) => void>();
+    window.addEventListener("keydown", shortcut);
+    const escape = () => act(async () => {
+      button("Zoom: 50 %").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await render();
+    await press(button("Zoom: 50 %"));
+    expect(items()).not.toEqual([]);
+    await escape();
+    expect(items()).toEqual([]);
+    expect(shortcut).not.toHaveBeenCalled();
+    await escape();
+    expect(shortcut).toHaveBeenCalledOnce();
+    window.removeEventListener("keydown", shortcut);
+  });
 });
